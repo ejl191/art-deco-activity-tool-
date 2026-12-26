@@ -144,6 +144,8 @@ class FinderTest {
         assertEquals("did not accept the key: Invalid ApiKey", found.problems[Source.TICKETMASTER])
         assertEquals("one refusal is enough", 1, asked.count { it.path!!.contains("searchNearby") })
         assertTrue(found.spots.isNotEmpty())
+        answers["/google/"] = code(429)
+        assertEquals("has reached a limit set for your key", find(Keys("k")).problems[Source.GOOGLE])
     }
 
     @Test fun `events within the dates`() {

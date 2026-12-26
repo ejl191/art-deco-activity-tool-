@@ -132,7 +132,7 @@ fun KeysScreen(s: Screen, actions: Actions) = Column(Modifier.fillMaxSize().vert
     PageTitle("Extra Sources", "Both are optional", actions::back)
     Panel("Google Places") {
         Text("Adds ratings, prices and hours that are nearly always listed. You need a Google Cloud account with a payment card on file.", style = MaterialTheme.typography.bodyMedium)
-        Text("Google includes 1,000 of these searches a month. Each new area uses 6, and the app stops at ${Keyring.SEARCH_LIMIT} a month so that it stays inside that.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
+        Text("Google includes 1,000 of these searches a month. Each look at an area uses 6, and the app stops at ${Keyring.SEARCH_LIMIT} a month so that it stays inside that.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
         KeyField("Google key", s.keys.google) { actions.putKeys(s.keys.copy(google = it)) }
         if (s.keys.google != null) Help("${s.searchesUsed} of ${Keyring.SEARCH_LIMIT} searches used this month", Modifier.padding(top = 6.dp))
         s.identity?.let { id ->

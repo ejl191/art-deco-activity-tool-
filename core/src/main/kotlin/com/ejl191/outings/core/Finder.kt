@@ -119,6 +119,7 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) 
             val said = (e as? HttpException)?.body?.let { b -> runCatching { Json.parseToJsonElement(b)["error"]["message"].text() ?: Json.parseToJsonElement(b)["fault"]["faultstring"].text() }.getOrNull() }
             return when {
                 e is HttpException && e.code in setOf(400, 401, 403) && source in setOf(Source.GOOGLE, Source.TICKETMASTER) -> "did not accept the key" + (said?.let { ": ${it.take(200)}" } ?: "")
+                e is HttpException && e.code == 429 && source in setOf(Source.GOOGLE, Source.TICKETMASTER) -> "has reached a limit set for your key"
                 e is HttpException && e.code in setOf(429, 502, 503, 504) -> "is busy"
                 e is HttpException -> "answered with an error (${e.code})"
                 source == Source.GOOGLE && e.message?.contains("free searches") == true -> "was skipped, because ${e.message}"
