@@ -25,6 +25,7 @@ class FinderTest {
     private val asked = CopyOnWriteArrayList<RecordedRequest>()
     private val bodies = ConcurrentHashMap<String, String>()
     private lateinit var finder: Finder
+    private lateinit var endpoints: Endpoints
     private val chicago = Point(41.88, -87.63)
     private val trip = Trip("t", Area("Chicago", at = chicago), "2026-12-28", "2026-12-30")
     private val zone = ZoneId.of("America/Chicago")
@@ -44,11 +45,8 @@ class FinderTest {
         }
         server.start()
         fun url(p: String): HttpUrl = server.url(p)
-        finder = Finder(
-            Http(retryDelays = emptyList()),
-            Endpoints(listOf(url("/osm1"), url("/osm2")), url("/wikipedia"), url("/voyage"), url("/wikidata"), url("/google/"), url("/tm"), url("/geo"), url("/weather")),
-            AppIdentity("com.example", "AB12"), rest = 0,
-        )
+        endpoints = Endpoints(listOf(url("/osm1"), url("/osm2")), url("/wikipedia"), url("/voyage"), url("/wikidata"), url("/google/"), url("/tm"), url("/geo"), url("/weather"))
+        finder = Finder(Http(retryDelays = emptyList()), endpoints, AppIdentity("com.example", "AB12"), rest = 0)
         answers["/osm1"] = ok("""{"elements":[
             {"type":"way","id":1,"center":{"lat":41.8662,"lon":-87.6169},"tags":{"name":"Field Museum","tourism":"museum","wikidata":"Q1122595","wikipedia":"en:Field Museum of Natural History","opening_hours":"Mo-Su 09:00-17:00","website":"https://www.fieldmuseum.org"}},
             {"type":"node","id":2,"lat":41.8827,"lon":-87.6233,"tags":{"name":"Cloud Gate","tourism":"artwork","artwork_type":"sculpture","wikidata":"Q1103024"}},
@@ -162,6 +160,41 @@ class FinderTest {
         asked.clear()
         runBlocking { finder.find(trip.copy(reach = 25.0), Keys(), today, zone, only = setOf(Source.OSM)).last() }
         assertEquals("already answered", 0, asked.size)
+    }
+
+    @Test fun `a map server that never answers counts as busy, and the one that does goes first`() {
+        val good = answers["/osm1"]!!
+        fun silent() = { MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE) }
+        val quick = Http(okhttp3.OkHttpClient.Builder().readTimeout(java.time.Duration.ofMillis(300)).build(), retryDelays = emptyList())
+        fun paths() = asked.map { it.requestUrl!!.encodedPath }
+        answers["/osm1"] = silent(); answers["/osm2"] = good
+        val patient = Finder(quick, endpoints, rest = 0)
+        fun map(f: Finder) = runBlocking { f.find(trip, Keys(), today, zone, only = setOf(Source.OSM)).last() }
+        assertEquals(emptyMap<Source, String>(), map(patient).problems)
+        assertEquals("the silent one is waited for once", listOf("/osm1", "/osm2", "/osm2", "/osm2"), paths())
+        answers["/osm2"] = silent()
+        assertEquals(mapOf(Source.OSM to Finder.BUSY), map(Finder(quick, endpoints, rest = 0)).problems)
+        // Dropped straight away is not the same as slow, but may well pass too.
+        val dropped = { MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START) }
+        answers["/osm1"] = dropped; answers["/osm2"] = dropped
+        val problem = map(Finder(quick, endpoints, rest = 0)).problems[Source.OSM]
+        assertTrue("$problem", problem in Finder.PASSING)
+    }
+
+    @Test fun `a battlefield is history, not a natural sight`() {
+        assertEquals(Kind.HISTORIC, Sorting.of("State historic site in New York")!!.kind)
+        assertEquals(Kind.HISTORIC, Sorting.of("Battlefield in New York, United States")!!.kind)
+        val at = Point(42.93, -73.30)
+        val google = Spot("g:1", "Bennington Battlefield State Historic Site", Kind.NATURE, at, setOf("nature reserve"), rating = 4.7, sources = setOf(Source.GOOGLE))
+        val wiki = Spot("wiki:1", "Bennington Battlefield", Kind.LANDMARK, at, about = "United States historic place", sources = setOf(Source.WIKIPEDIA))
+        val field = Merge.all(listOf(listOf(wiki), listOf(google))).single()
+        assertEquals(Kind.HISTORIC, field.kind)
+        assertEquals(setOf("battlefield"), field.details)
+        assertEquals(4.7, field.rating!!, 0.0)
+        fun kind(name: String, kind: Kind) = Merge.all(listOf(listOf(Spot("x", name, kind, at)))).single().kind
+        assertEquals(Kind.HISTORIC, kind("Saratoga National Historical Park", Kind.PARK))
+        assertEquals(Kind.MUSEUM, kind("Clermont State Historic Site", Kind.MUSEUM))
+        assertEquals(Kind.NATURE, kind("Starved Rock State Park", Kind.NATURE))
     }
 
     @Test fun `a busy map server is passed over for the next`() {

@@ -30,6 +30,8 @@ data class Discover(
     /** Sources still being asked. */
     val waiting: Set<Source> = emptySet(),
     val problems: Map<Source, String> = emptyMap(),
+    /** Whether those will be asked again without being told to. */
+    val trying: Boolean = false,
     val groups: Set<Group> = Group.entries.toSet(),
     val weather: List<DayWeather> = emptyList(),
     /** The phone is being found. */
@@ -70,6 +72,8 @@ interface Actions {
     fun removeTrip(trip: Trip) {}
     fun find(query: String) {}
     fun refresh() {}
+    /** Asks again only those that did not answer. */
+    fun retry() {}
     fun show(groups: Set<Group>) {}
 
     fun answer(spot: Spot, verdict: Verdict) {}

@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.Locale
 import kotlin.math.cos
 
@@ -116,6 +117,7 @@ internal object Sorting {
         // Gone, or never a place at all.
         "demolished|defunct|destroyed|proposed|unbuilt|cancel+ed|planned|murder|attack|shooting|fictional|fire|riots?|battle|bombing|disaster|crash|massacre|robbery|assassination|exhibition of|insurrection|storming|organi[sz]ation of|council of|diocese|archdiocese|predecessor|objects|(?:fashion|upper|lower|guest|publishing|auction) house|music conservatory" to { _ -> throw NoSuchElementException() },
         "museum" to { s -> Found(Kind.MUSEUM, subject(s)) },
+        "battlefields?|battleground" to { _ -> Found(Kind.HISTORIC, "battlefield") }, "(?:state|national|provincial) historic(?:al)? park|historic(?:al)? sites?" to { _ -> Found(Kind.HISTORIC) },
         // Real, but not somewhere to visit, whatever else the words suggest.
         "school|university|college|company|hospital|railway station|metro station|train station|bus|airport|neighbou?rhood|district|suburb|census|community area|street in|road in|highway|constituency|hotel|embassy|newspaper|radio|television|team|club|organi[sz]ation|building project|shopping (?:mall|center|centre)" to { _ -> throw NoSuchElementException() },
         "movie palace|cinema" to { _ -> Found(Kind.CINEMA) }, "baseball park|ballpark|stadium|arena|velodrome" to { _ -> Found(Kind.LANDMARK, "stadium") },
@@ -151,6 +153,13 @@ internal object Sorting {
 
     /** Offices and flats, which can have long articles without being much to look at. */
     fun ordinary(text: String): Boolean = Regex("""\b(?:skyscraper|office|commercial|residential|apartment|condominium|high-rise|tower block|building|stadium|arena|ballpark|baseball park)s?\b""", RegexOption.IGNORE_CASE).containsMatchIn(text.split(place, 2).first())
+
+    /** "Bennington Battlefield State Historic Site" is there for its history, even where it is run or mapped as a park. */
+    fun storied(s: Spot): Spot {
+        if (s.kind !in setOf(Kind.PARK, Kind.NATURE, Kind.LANDMARK, Kind.CURIOSITY) || !history.containsMatchIn(s.name)) return s
+        return s.copy(kind = Kind.HISTORIC, details = listOfNotNull("battlefield".takeIf { "battle" in s.name.lowercase() }).toSet() + s.details.filter { it == "offbeat" || it == "free" })
+    }
+    private val history = Regex("""\b(?:battlefields?|battleground|(?:state|national|provincial) historic(?:al)? park|historic(?:al)? site)\b""", RegexOption.IGNORE_CASE)
 
     /** Reads a short description such as "Art museum in Chicago, Illinois". Null when it is not somewhere to go. */
     fun of(text: String): Found? = try {
@@ -223,17 +232,23 @@ class Osm(private val http: Http, private val at: Endpoints, /** Busy servers sa
         return search("[out:json][timeout:40];($parts);out center 3000;")
     }
 
+    /** Whichever server answered last goes first, so that one that is down is not waited for each time. */
+    @Volatile private var good: HttpUrl? = null
+
     private suspend fun search(query: String): List<Spot> {
         var problem: IOException? = null
         for (turn in 0..1) {
-            for (server in at.overpass) {
+            for (server in at.overpass.sortedBy { it != good }) {
                 try {
                     val answer = http.form(server, "data" to query)
                     // Running out of time comes back as a success with a remark and too few results.
                     val remark = answer["remark"].text()
                     if (remark != null && answer["elements"].list().isEmpty()) throw OutOfTime("${server.host}: $remark")
+                    good = server
                     return parse(answer)
-                } catch (e: IOException) {
+                } catch (cause: IOException) {
+                    // No answer at all after a long wait is the same thing said less politely. Not getting through to a server is not.
+                    val e = if (cause is InterruptedIOException && cause.message?.contains("connect", ignoreCase = true) != true) OutOfTime("${server.host}: ${cause.message}") else cause
                     // Being busy is worth waiting out. Being offline is not.
                     if (problem == null || e is OutOfTime || e is HttpException && problem !is OutOfTime) problem = e
                 }

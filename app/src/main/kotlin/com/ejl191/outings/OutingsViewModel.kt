@@ -63,6 +63,7 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
     private val words = MutableStateFlow<Map<String, Pair<String?, String?>>>(emptyMap())
     private val weather = MutableStateFlow<List<DayWeather>>(emptyList())
     private val locating = MutableStateFlow(false)
+    private val trying = MutableStateFlow(false)
     private val message = MutableStateFlow<String?>(null)
     private val groups = MutableStateFlow(Group.entries.toSet())
     private var looking: Job? = null
@@ -125,6 +126,7 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
 
     private fun look(trip: Trip, again: Boolean) {
         looking?.cancel()
+        trying.value = false
         looking = viewModelScope.launch {
             launch { weather.value = try { outings.finder.meteo.weather(trip.area.at) } catch (_: IOException) { emptyList() } }
             val kept = withContext(io) { journal.found(trip) }
@@ -132,14 +134,30 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
             if (kept != null) found.value = kept
             // Kept places are good for a few days. Google's cannot be kept and events change, so those are asked for each time the app opens.
             ask(trip, if (fresh) setOf(Source.GOOGLE, Source.TICKETMASTER) else null, kept, again)
-            // The free services have busy moments, so those get another chance while the person looks at the rest.
-            repeat(2) {
-                val busy = found.value.problems.filter { (k, v) -> v == Finder.BUSY && k != Source.GOOGLE }.keys
-                if (busy.isEmpty()) return@launch
-                delay(ASK_AGAIN)
-                ask(trip, busy, found.value, again = false)
-            }
+            persist(trip)
         }
+    }
+
+    /** The free services have busy moments, so those get more chances while the person looks at the rest. */
+    private suspend fun persist(trip: Trip) {
+        for (wait in ASK_AGAIN) {
+            val stuck = found.value.problems.filter { (k, v) -> v in Finder.PASSING && k != Source.GOOGLE }.keys
+            // When nothing at all could be reached, the phone is offline.
+            if (stuck.isEmpty() || found.value.spots.isEmpty()) break
+            trying.value = true
+            delay(wait)
+            ask(trip, stuck, found.value, again = false)
+        }
+        trying.value = false
+    }
+
+    override fun retry() {
+        val trip = current.value ?: return
+        val stuck = found.value.problems.keys
+        if (stuck.isEmpty()) return
+        looking?.cancel()
+        trying.value = false
+        looking = viewModelScope.launch { ask(trip, stuck, found.value, again = false); persist(trip) }
     }
 
     /** Asks [only] some sources, or all of them, and adds what they say to what is [known]. */
@@ -179,7 +197,7 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, Triple(null, emptyList(), false))
 
-    private val asking = combine(found, weather, locating, message) { f, w, l, m -> Discover(waiting = f.waiting, problems = f.problems, weather = w, locating = l, message = m, total = f.spots.size) }
+    private val asking = combine(found, weather, locating, message, trying) { f, w, l, m, t -> Discover(waiting = f.waiting, problems = f.problems, trying = t, weather = w, locating = l, message = m, total = f.spots.size) }
 
     val discover: StateFlow<Discover> = combine(deck, asking, words, groups) { (t, cards, informed), d, w, g ->
         d.copy(trip = t, groups = g, informed = informed, cards = cards.map { c -> w[c.spot.id]?.let { c.copy(spot = c.spot.told(it)) } ?: c })
@@ -431,7 +449,8 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
         const val MOST_VISITS = 300
         /** Kept places are asked for again after three days. */
         const val FRESH = 3 * 86_400L
-        const val ASK_AGAIN = 20_000L
+        /** How long to leave a busy service alone, each time. */
+        val ASK_AGAIN = listOf(20_000L, 40_000L, 80_000L)
         const val DOUBLE_TAP = 350_000_000L
     }
 }

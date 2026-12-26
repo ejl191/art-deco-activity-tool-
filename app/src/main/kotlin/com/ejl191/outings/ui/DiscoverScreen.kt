@@ -74,7 +74,7 @@ fun DiscoverScreen(s: Screen, actions: Actions) {
             if (trip.last < today) Text("These dates have passed.", Modifier.padding(bottom = 8.dp), color = Deco.Warning, style = MaterialTheme.typography.bodyMedium)
             SpotCard(card, s, trip) { actions.open(Page.Place(card.spot)) }
             if (!d.informed && !s.settings.tasteOffered) TasteOffer(actions)
-            Status(d)
+            Status(d, actions)
         }
         Answers { actions.answer(card.spot, it) }
     }
@@ -178,9 +178,14 @@ internal fun Spot.timing(trip: Trip, s: Screen): String {
 internal fun Spot.ratingText(): String? = rating?.let { r -> "Rated $r" + (ratings?.let { " by ${"%,d".format(Locale.US, it)}" } ?: "") + " on Google Maps" + (price?.let { ", ${"$".repeat(it)}" } ?: "") }
 
 @Composable
-private fun Status(d: Discover) {
+private fun Status(d: Discover, actions: Actions) {
     if (d.waiting.isNotEmpty()) Help("Still asking ${d.waiting.joinToString { it.label }}", Modifier.padding(top = 12.dp))
-    if (d.problems.isNotEmpty()) Text(d.problems.entries.joinToString(" ") { (k, v) -> "${k.label} $v." }, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall, color = Deco.Warning, textAlign = TextAlign.Center)
+    if (d.problems.isEmpty()) return
+    val said = d.problems.entries.joinToString(" ") { (k, v) -> "${k.label} $v." }
+    // Nothing needs doing while the app keeps trying by itself.
+    if (d.trying) return Help("$said Trying again shortly.", Modifier.padding(top = 12.dp))
+    Text(said, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall, color = Deco.Warning, textAlign = TextAlign.Center)
+    if (d.waiting.isEmpty()) TextButton(actions::retry) { Text("Try again") }
 }
 
 @Composable

@@ -31,11 +31,13 @@ class ScreensTest {
     private val asked = mutableListOf<String>()
     private var answered: Pair<String, Verdict>? = null
     private var gone: Trip? = null
+    private var retried = false
 
     private val actions = object : Actions {
         override fun open(page: Page) { screen = screen.copy(pages = screen.pages + page) }
         override fun back() { screen = screen.copy(pages = screen.pages.dropLast(1)) }
         override fun here() { asked += "here" }
+        override fun retry() { retried = true }
         override fun go(area: Area, from: LocalDate, to: LocalDate, reach: Double) { gone = Trip("new", area, "$from", "$to", reach) }
         override fun go(trip: Trip) { gone = trip }
         override fun find(query: String) { screen = screen.copy(search = SearchState(query, areas = if (query == "chi") listOf(f.chicago) else emptyList())) }
@@ -85,6 +87,17 @@ class ScreensTest {
         rule.onNodeWithText("Open until 10:00 PM").assertExists()
         rule.onNodeWithText("Rated 4.5 by 1,240 on Google Maps, $$").assertExists()
         shot("discover-here-ivory")
+        // While it keeps trying by itself there is nothing to press.
+        screen = screen.copy(discover = screen.discover.copy(waiting = emptySet(), trying = true))
+        rule.waitForIdle()
+        rule.onNodeWithText("OpenStreetMap is busy. Trying again shortly.").performScrollTo()
+        rule.onNodeWithText("Try again").assertDoesNotExist()
+        shot("discover-trying-ivory")
+        screen = screen.copy(discover = screen.discover.copy(trying = false))
+        rule.waitForIdle()
+        rule.onNodeWithText("Try again").performScrollTo().performClick()
+        assertTrue(retried)
+        shot("discover-retry-ivory")
     }
 
     @Test fun `an event, and the offer to set tastes`() {

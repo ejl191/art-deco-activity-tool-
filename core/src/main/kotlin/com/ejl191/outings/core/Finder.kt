@@ -125,12 +125,14 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null, 
             for (b in batch) match(b, near)?.let { out[b.key] = it }
             progress(been.size - left.size + left.indexOf(batch.last()) + 1)
         }
-        return out
+        return out.mapValues { Sorting.storied(it.value) }
     }
 
     companion object {
-        /** The one problem that is likely to be gone in a minute. */
         const val BUSY = "is busy"
+        private const val UNREACHED = "could not be reached"
+        /** Problems that are likely to be gone in a minute. */
+        val PASSING = setOf(BUSY, UNREACHED)
         private val GUIDES = setOf(Source.WIKIPEDIA, Source.WIKIVOYAGE, Source.ATLAS)
         private const val MOST_FAR = 60
 
@@ -156,7 +158,7 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null, 
                 e is OutOfTime || e is HttpException && e.code in setOf(429, 502, 503, 504) -> BUSY
                 e is HttpException -> "answered with an error (${e.code})"
                 source == Source.GOOGLE && e.message?.contains("free searches") == true -> "was skipped, because ${e.message}"
-                else -> "could not be reached"
+                else -> UNREACHED
             }
         }
     }
@@ -178,7 +180,7 @@ object Merge {
             out[i].article?.let { byArticle[it] = i }
         }
         // Articles about restaurants outlive the restaurants, so another source has to know of one too.
-        return out.filterNot { it.kind.group == Group.EAT && it.sources == setOf(Source.WIKIPEDIA) }
+        return out.filterNot { it.kind.group == Group.EAT && it.sources == setOf(Source.WIKIPEDIA) }.map(Sorting::storied)
     }
 
     private fun same(a: Spot, b: Spot): Boolean {

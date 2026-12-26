@@ -184,6 +184,33 @@ class LaunchTest {
         }
     }
 
+    @Test fun `once it stops trying by itself, Try again asks only what failed`() {
+        articles = """{"query":{"pages":[{"pageid":9,"title":"Cloud Gate","length":60000,"coordinates":[{"lat":41.8826,"lon":-87.6233}],"description":"Sculpture in Chicago","pageprops":{"wikibase_item":"Q9"}}]}}"""
+        articlesBusy = true
+        allow(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        stand(Point(41.8781, -87.6298))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            await("Near me, today")
+            tap("Near me, today")
+            lateinit var model: OutingsViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[OutingsViewModel::class.java] }
+            fun until(ready: (Discover) -> Boolean) = rule.waitUntil(20_000) { rule.waitForIdle(); ready(model.discover.value) }
+            for (wait in OutingsViewModel.ASK_AGAIN) {
+                until { it.trying && it.problems.isNotEmpty() && it.waiting.isEmpty() }
+                val tries = asked.count { it == "/wikipedia" }
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(wait + 500))
+                rule.waitUntil(20_000) { rule.waitForIdle(); asked.count { it == "/wikipedia" } > tries }
+            }
+            until { !it.trying && it.waiting.isEmpty() && it.problems.isNotEmpty() }
+            val before = asked.count { it == "/osm" }
+            articlesBusy = false
+            await("Try again")
+            rule.onNodeWithText("Try again").performScrollTo().performClick()
+            until { it.total == 6 && it.waiting.isEmpty() && it.problems.isEmpty() }
+            assertEquals(before, asked.count { it == "/osm" })
+        }
+    }
+
     @Test fun `a history file teaches taste`() {
         val file = File(app.cacheDir, "Timeline.json").apply {
             fun visit(day: Int, lat: Double, lon: Double, type: String) = """{"startTime":"2026-06-0${day}T10:00:00.000-05:00","endTime":"2026-06-0${day}T12:00:00.000-05:00","visit":{"hierarchyLevel":0,"probability":0.9,"topCandidate":{"placeId":"x$lat","semanticType":"$type","probability":0.8,"placeLocation":{"latLng":"$lat°, $lon°"}}}}"""
