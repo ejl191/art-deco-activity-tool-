@@ -68,10 +68,10 @@ class MainActivity : ComponentActivity() {
                     override fun track(on: Boolean) = when { !on -> model.track(false); app.locator.exact() -> always(); else -> askExact.launch(LOCATION) }
                     override fun chooseHistory() {
                         // Some file apps do not know a JSON file when they see one, so allow anything.
-                        runCatching { pick.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "text/*", "*/*")) }.onFailure { model.notice("No app on this phone can choose files.") }
+                        runCatching { pick.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "text/csv", "text/*", "*/*")) }.onFailure { model.notice("No app on this phone can choose files.") }
                     }
                     override fun browse(url: String) = start(Intent(Intent.ACTION_VIEW, url.toUri()), "No web browser found.")
-                    override fun map(spot: Spot) = start(Intent(Intent.ACTION_VIEW, "geo:${spot.at.latitude},${spot.at.longitude}?q=${spot.at.latitude},${spot.at.longitude}(${Uri.encode(spot.name)})".toUri()), "No maps app found.")
+                    override fun map(spot: Spot) = start(Intent(Intent.ACTION_VIEW, ("geo:${spot.at.latitude},${spot.at.longitude}?q=" + if (spot.rough) Uri.encode(listOfNotNull(spot.showing?.venue, spot.address).joinToString(", ").ifEmpty { spot.name }) else "${spot.at.latitude},${spot.at.longitude}(${Uri.encode(spot.name)})").toUri()), "No maps app found.")
                     override fun share(text: String) = start(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null), "Nothing on this phone can share text.")
                     override fun copy(label: String, text: String) {
                         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
                         Screen(
                             settings = settings, now = remember(discover.trip, time) { model.now(discover.trip) }, pages = model.pages.collectAsStateWithLifecycle().value, discover = discover,
                             likes = model.likes.collectAsStateWithLifecycle().value, plan = model.plan.collectAsStateWithLifecycle().value, trips = model.trips.collectAsStateWithLifecycle().value,
-                            search = model.search.collectAsStateWithLifecycle().value, learned = model.learned.collectAsStateWithLifecycle().value, import = model.import.collectAsStateWithLifecycle().value,
+                            search = model.search.collectAsStateWithLifecycle().value, learned = model.learned.collectAsStateWithLifecycle().value, import = model.import.collectAsStateWithLifecycle().value, adding = model.adding.collectAsStateWithLifecycle().value,
                             keys = keys, searchesUsed = remember(keys, discover.waiting) { model.searchesUsed() }, identity = remember { Keyring.identity(this) },
                             trackingBlocked = settings.tracking && !mayTrack, notice = model.notice.collectAsStateWithLifecycle().value,
                         ),

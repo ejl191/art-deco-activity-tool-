@@ -1,6 +1,7 @@
 package com.ejl191.outings.core
 
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -55,6 +56,18 @@ class LiveTest {
 
     @Test fun smallTown() { assertTrue(look("Marfa", Point(30.3095, -104.0207), 10.0).spots.size > 5) }
     @Test fun paris() { assertTrue(look("Paris", Point(48.8566, 2.3522), 5.0).spots.size > 300) }
+
+    /** Uses the demonstration key that United States government services share. It allows very few requests, so this fails if run twice in an hour. */
+    @Test fun parksAndHistoricPlaces() = runBlocking {
+        val today = java.time.LocalDate.now()
+        val trip = Trip("t", Area("Bennington", at = Point(42.8781, -73.1968)), "${today.plusDays(1)}", "${today.plusDays(4)}", 80.5)
+        val started = System.nanoTime()
+        val found = Finder(Http(), Endpoints()).find(trip, Keys(parks = "DEMO_KEY"), today, java.time.ZoneId.of("America/New_York"), only = setOf(Source.PARKS, Source.REGISTER)).last()
+        println("Bennington: ${found.spots.size} in ${(System.nanoTime() - started) / 1_000_000} ms, problems ${found.problems}")
+        found.spots.sortedByDescending { it.fame }.take(30).forEach { println("  ${it.name} | ${it.kind.label} ${it.details} | ${it.sources} | ${it.hours} | ${it.showing} | ${it.photo}") }
+        assertTrue(found.spots.any { "Saratoga" in it.name && Source.PARKS in it.sources })
+        assertTrue(found.spots.any { Source.REGISTER in it.sources })
+    }
 
     @Test fun words() = runBlocking {
         val spots = listOf("Field Museum of Natural History", "Eiffel Tower").map { Spot(it, it, Kind.MUSEUM, Point(0.0, 0.0), article = it) }

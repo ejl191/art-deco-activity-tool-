@@ -45,7 +45,8 @@ class FinderTest {
         }
         server.start()
         fun url(p: String): HttpUrl = server.url(p)
-        endpoints = Endpoints(listOf(url("/osm1"), url("/osm2")), url("/wikipedia"), url("/voyage"), url("/wikidata"), url("/google/"), url("/tm"), url("/geo"), url("/weather"))
+        endpoints = Endpoints(listOf(url("/osm1"), url("/osm2")), url("/wikipedia"), url("/voyage"), url("/wikidata"), url("/google/"), url("/tm"), url("/geo"), url("/weather"), url("/nps/"), url("/rec/"))
+        answers["/nrhp"] = ok("""{"features":[]}""")
         finder = Finder(Http(retryDelays = emptyList()), endpoints, AppIdentity("com.example", "AB12"), rest = 0)
         answers["/osm1"] = ok("""{"elements":[
             {"type":"way","id":1,"center":{"lat":41.8662,"lon":-87.6169},"tags":{"name":"Field Museum","tourism":"museum","wikidata":"Q1122595","wikipedia":"en:Field Museum of Natural History","opening_hours":"Mo-Su 09:00-17:00","website":"https://www.fieldmuseum.org"}},
@@ -99,9 +100,9 @@ class FinderTest {
     @Test fun `results arrive as they come and failures are named`() {
         answers["/osm1"] = code(504); answers["/osm2"] = code(429); answers["/wikidata"] = code(500)
         val steps = runBlocking { finder.find(trip, Keys(), today, zone).toList() }
-        assertEquals(5, steps.size)
-        assertEquals(4, steps.first().waiting.size)
-        assertEquals(mapOf(Source.OSM to "is busy", Source.ATLAS to "answered with an error (500)"), steps.last().problems)
+        assertEquals(6, steps.size)
+        assertEquals(5, steps.first().waiting.size)
+        assertEquals(mapOf(Source.OSM to "is busy", Source.ATLAS to "answered with an error (500)", Source.REGISTER to "answered with an error (500)"), steps.last().problems)
         assertTrue(steps.last().spots.any { it.name == "Field Museum of Natural History" })
     }
 

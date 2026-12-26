@@ -222,14 +222,19 @@ class Osm(private val http: Http, private val at: Endpoints, /** Busy servers sa
     /** Parts that were answered are not asked for again when the whole is tried once more. */
     private suspend fun ask(query: String): List<Spot> = answered[query] ?: search(query).also { answered[query] = it }
 
-    /** The mapped place at each of these points, for telling what somebody visited. */
-    suspend fun identify(points: List<Point>): List<Spot> {
-        if (points.isEmpty()) return emptyList()
+    /** The mapped place at each of these points, for telling what somebody visited, and any place with one of these [names] near its point. */
+    suspend fun identify(points: List<Point>, names: List<Pair<String, Point>> = emptyList()): List<Spot> {
+        if (points.isEmpty() && names.isEmpty()) return emptyList()
+        // Whole names are looked up at once. Anything looser means reading every name in a city.
+        val named = names.joinToString("") { (name, p) ->
+            val c = "${coord(p.latitude)},${coord(p.longitude)}"
+            setOf(name, name.removePrefix("The ")).map { it.replace("\\", "\\\\").replace("\"", "\\\"") }.joinToString("") { n -> """nwr(around:${(Saved.OUT * 1000).toInt()},$c)["name"="$n"];nwr(around:${(Saved.OUT * 1000).toInt()},$c)["name:en"="$n"];""" }
+        }
         val parts = points.joinToString("") { p ->
             val c = "${coord(p.latitude)},${coord(p.longitude)}"
             """nwr(around:80,$c)["name"][~"^(tourism|historic|leisure|natural|amenity|craft|man_made)$"~"."];is_in($c)->.a;wr(pivot.a)["name"][~"^(tourism|leisure|natural|boundary)$"~"."];"""
         }
-        return search("[out:json][timeout:40];($parts);out center 3000;")
+        return search("[out:json][timeout:40];($parts$named);out center 3000;")
     }
 
     /** Whichever server answered last goes first, so that one that is down is not waited for each time. */
@@ -324,6 +329,8 @@ class Endpoints(
     val ticketmaster: HttpUrl = url("https://app.ticketmaster.com/discovery/v2/events.json"),
     val geocoding: HttpUrl = url("https://geocoding-api.open-meteo.com/v1/search"),
     val forecast: HttpUrl = url("https://api.open-meteo.com/v1/forecast"),
+    val parks: HttpUrl = url("https://developer.nps.gov/api/v1/"),
+    val recreation: HttpUrl = url("https://ridb.recreation.gov/api/v1/"),
 ) {
     companion object {
         private fun url(s: String) = s.toHttpUrl()

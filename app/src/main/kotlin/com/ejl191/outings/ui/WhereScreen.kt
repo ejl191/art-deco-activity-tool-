@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ejl191.outings.Actions
+import com.ejl191.outings.SearchState
 import com.ejl191.outings.core.Area
 import com.ejl191.outings.core.EVERYTHING
 import com.ejl191.outings.core.Measures
@@ -37,6 +38,19 @@ internal fun reachLabel(km: Double, m: Measures): String {
 @Composable
 private fun WideNote(km: Double, m: Measures) {
     if (km > EVERYTHING) Help("Beyond ${reachLabel(EVERYTHING, m)}, only better-known places are shown. Places to eat are mostly near the center.", Modifier.padding(top = 6.dp))
+}
+
+/** What a search for a town found. */
+@Composable
+internal fun Towns(search: SearchState, onPick: (Area) -> Unit) {
+    if (search.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
+    search.message?.let { Help(it, Modifier.padding(top = 8.dp)) }
+    search.areas.forEach { a ->
+        Column(Modifier.fillMaxWidth().clickable { onPick(a) }.padding(vertical = 10.dp)) {
+            Text(a.name, style = MaterialTheme.typography.bodyLarge)
+            if (a.region.isNotEmpty()) Help(a.region)
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -64,14 +78,7 @@ fun WhereScreen(s: Screen, actions: Actions) = Column(Modifier.fillMaxSize().ver
     Panel("A Trip") {
         if (area == null) {
             OutlinedTextField(s.search.query, actions::find, Modifier.fillMaxWidth(), label = { Text("Town or city") }, singleLine = true, shape = MaterialTheme.shapes.extraSmall)
-            if (s.search.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
-            s.search.message?.let { Help(it, Modifier.padding(top = 8.dp)) }
-            s.search.areas.forEach { a ->
-                Column(Modifier.fillMaxWidth().clickable { chosen = Json.encodeToString(a) }.padding(vertical = 10.dp)) {
-                    Text(a.name, style = MaterialTheme.typography.bodyLarge)
-                    if (a.region.isNotEmpty()) Help(a.region)
-                }
-            }
+            Towns(s.search) { chosen = Json.encodeToString(it) }
             if (now != null && !now.here && s.search.query.isEmpty()) TextButton({ chosen = Json.encodeToString(now.area) }) { Text("Keep ${now.area.name} and change the dates") }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {

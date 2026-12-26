@@ -72,6 +72,25 @@ class JournalTest {
         assertEquals(5, journal.past().single().been.times)
     }
 
+    @Test fun `saved places are kept apart from visits, and a new copy of a list replaces the old one`() {
+        fun been(name: String, k: Kept) = Been(f.tap.at, 1, 0, name = name, kept = k)
+        val visit = Been(f.tap.at, 3, 100)
+        val (a, b, star) = listOf(been("A", Kept("Want to go")), been("B", Kept("Want to go")), been("C", Kept(stars = 5)))
+        journal.putBeen(listOf(visit), tracked = false)
+        journal.putKept(listOf(a, b, star))
+        journal.identified(listOf(a, b, star), mapOf(a.key to f.money, b.key to f.field, star.key to f.siam))
+        assertEquals(setOf("Money Museum", "Field Museum of Natural History"), journal.wanted().map { it.name }.toSet())
+        assertTrue(journal.wanted().all { it.list == "Want to go" && Source.SAVED in it.sources })
+        assertTrue(journal.taste().fit(f.siam) > 0)
+        journal.putKept(listOf(b))
+        assertEquals("B alone is left, and reviews are untouched", setOf(visit.key, b.key, star.key), journal.past().map { it.been.key }.toSet())
+        assertEquals("what it was found to be is kept", "Field Museum of Natural History", journal.wanted().single().name)
+        journal.forgetPast()
+        assertEquals(2, journal.past().size)
+        journal.forgetKept()
+        assertEquals(0, journal.past().size)
+    }
+
     @Test fun `trips keep what was found and what was planned`() {
         journal.putTrip(f.away); journal.putTrip(f.here)
         assertEquals(listOf(f.away), journal.trips())

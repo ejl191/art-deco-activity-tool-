@@ -14,14 +14,17 @@ data class Opinion(
 ) {
     val ids: Set<String> get() = also + id
 
-    enum class From { ANSWER, VISIT }
+    enum class From { ANSWER, VISIT, SAVED, REVIEW }
 
     companion object {
         fun of(s: Spot, verdict: Verdict, narrow: Boolean = false) =
             Opinion(s.id, s.name, s.kind, s.details, s.famous, if (verdict == Verdict.YES) 1.0 else -1.0, From.ANSWER, narrow, s.also)
 
         /** Going somewhere says less than liking it, but going back says more each time. */
-        fun of(s: Spot, been: Been) = Opinion(
+        fun of(s: Spot, been: Been) = been.kept?.let { k ->
+            // A poor meal says little about other restaurants, so a bad review hides only the place itself.
+            Opinion(s.id, s.name, s.kind, s.details, s.famous, k.weight, if (k.stars != null) From.REVIEW else From.SAVED, narrow = k.weight < 0, also = s.also)
+        } ?: Opinion(
             s.id, s.name, s.kind, s.details, s.famous,
             ((0.35 + 0.15 * ln(been.times.toDouble())) * if (been.away) 1.5 else 1.0).coerceAtMost(0.9), From.VISIT, also = s.also,
         )
@@ -67,7 +70,9 @@ class Taste(opinions: List<Opinion>, private val loves: Set<Kind> = emptySet(), 
     }
 
     /** Why [s] must not be suggested, if there is a reason. */
-    fun ruledOut(s: Spot): Boolean = s.kind in never || s.ids.any { it in refused } || chain(s.name, s.kind) in refusedNames || ruledOutBy(s) != null
+    fun ruledOut(s: Spot): Boolean = s.kind in never || s.ids.any { it in refused } || chain(s.name, s.kind) in refusedNames ||
+        // Somewhere they saved by name is wanted, whatever they think of places like it.
+        s.list == null && ruledOutBy(s) != null
 
     /** The earlier no that covers [s] as well. A like for something at least as similar overrides it. */
     fun ruledOutBy(s: Spot): Opinion? {
@@ -81,7 +86,7 @@ class Taste(opinions: List<Opinion>, private val loves: Set<Kind> = emptySet(), 
         val best = liked.map { it to similarity(it, s) * (0.6 + 0.4 * it.weight) }.filter { it.second >= 0.4 }.maxByOrNull { it.second }?.first
         return when {
             best != null && best.ids.none { it in s.ids } && best.name != s.name ->
-                if (best.source == Opinion.From.VISIT) "Because you have been to ${best.name}" else "Because you liked ${best.name}"
+                "Because you " + when (best.source) { Opinion.From.VISIT -> "have been to"; Opinion.From.SAVED -> "saved"; Opinion.From.REVIEW -> "gave good stars to"; Opinion.From.ANSWER -> "liked" } + " ${best.name}"
             s.kind in loves -> "Because you enjoy ${s.kind.plural}"
             else -> null
         }
@@ -120,7 +125,9 @@ object Details {
         "arcade" to "arcades", "ice skating" to "ice skating", "hot spring" to "hot springs", "sauna" to "saunas", "planetarium" to "planetariums",
         "observatory" to "observatories", "archaeology" to "archaeological sites", "bridge" to "bridges", "tower" to "towers", "house" to "historic houses",
         "nightclub" to "nightclubs", "winery" to "wineries", "brewery" to "breweries", "distillery" to "distilleries", "ice cream" to "ice cream",
-        "cemetery" to "cemeteries", "stadium" to "stadiums", "city gate" to "city gates and walls", "boat tour" to "boat tours", "arts center" to "arts centers", "square" to "squares", "chocolate" to "chocolate shops", "water park" to "water parks", "pub" to "pubs",
+        "cemetery" to "cemeteries", "stadium" to "stadiums", "city gate" to "city gates and walls", "boat tour" to "boat tours", "tour" to "tours", "hiking" to "hikes", "scenic drive" to "scenic drives", "visitor center" to "visitor centers", "battlefield" to "battlefields", "film" to "film showings",
+        "talk" to "talks", "class" to "classes and workshops", "festival" to "festivals and fairs", "market" to "markets", "exhibition" to "exhibitions", "biking" to "bike rides", "wildlife" to "wildlife watching", "stargazing" to "stargazing",
+        "arts center" to "arts centers", "square" to "squares", "chocolate" to "chocolate shops", "water park" to "water parks", "pub" to "pubs",
         "national park" to "national parks", "nature reserve" to "nature reserves", "steakhouse" to "steakhouses", "barbecue" to "barbecue", "sushi" to "sushi",
         "pizza" to "pizza", "burgers" to "burgers", "coffee" to "coffee shops", "opera" to "opera", "musical" to "musicals", "comedy" to "comedy", "ballet" to "ballet",
     )

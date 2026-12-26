@@ -38,6 +38,16 @@ class GooglePlaces(private val http: Http, private val at: Endpoints, private va
     suspend fun identify(key: String, id: String): Spot? =
         spot(http.json(at.google.newBuilder().addPathSegment("places").addPathSegment(id).build(), headers(key, "id,displayName,location,types,primaryType")))
 
+    /** The ID of the place called [name] near [near]. Asks for nothing else, which is the cheapest search Google has. */
+    suspend fun find(key: String, name: String, near: Point): String? {
+        val body = buildJsonObject {
+            put("textQuery", name)
+            put("pageSize", 1)
+            putJsonObject("locationBias") { putJsonObject("circle") { putJsonObject("center") { put("latitude", near.latitude); put("longitude", near.longitude) }; put("radius", Saved.OUT * 1000) } }
+        }
+        return http.post(at.google.newBuilder().addPathSegment("places:searchText").build(), body, headers(key, "places.id"))["places"].list().firstOrNull()["id"].text()
+    }
+
     private fun headers(key: String, fields: String) = buildMap {
         put("X-Goog-Api-Key", key)
         put("X-Goog-FieldMask", fields)

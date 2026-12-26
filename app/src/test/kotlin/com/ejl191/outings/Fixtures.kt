@@ -51,6 +51,20 @@ object Fixtures {
         Past(Been(field.at, 2, 0, away = true), field, true, false), Past(Been(tap.at, 9, 0), tap, true, false), Past(Been(siam.at, 1, 0), siam, true, true), Past(Been(money.at, 1, 0), null, true, false),
     )
 
+    private fun kept(name: String, k: Kept, spot: Spot?) = Past(Been(field.at, 1, 0, name = name, kept = k), spot, true, false)
+    val saved = listOf(
+        kept("Garfield Park Conservatory", Kept("Want to go"), lookingglass), kept("Money Museum", Kept("Want to go"), money), kept("My cousin's barn", Kept("Want to go"), null),
+        kept("Siam House", Kept(stars = 5), siam), kept("The Berghoff", Kept(stars = 4), chop), kept("Art Institute of Chicago", Kept(Saved.STARRED), institute),
+    )
+    val calendars = listOf(LocalCalendar("Chicago Public Library", "https://library.example/events.ics", chicago), LocalCalendar("Old Town School of Folk Music", "https://music.example/?ical=1", chicago))
+    val fair = Spot(
+        "cal:1", "Winter Farmers Market", Kind.EVENT, chicago.at, setOf("market"), "Local vegetables, bread, cheese and crafts, indoors all winter.", website = "https://town.example/market", address = "Shed 4, 200 N Green St, Chicago", rough = true,
+        showing = Showing("2026-12-28", "09:00", "Shed 4", end = "13:00", again = listOf("2026-12-29", "2026-12-30")), sources = setOf(Source.CALENDAR),
+    )
+    val dunes = Spot(
+        "npsvc:1", "Indiana Dunes Visitor Center", Kind.LANDMARK, Point(41.633, -87.054), setOf("visitor center"), "Maps, exhibits and rangers, at the edge of the dunes.", "Mo-Su 09:00-16:00", fame = 0.3, photo = "https://www.nps.gov/a.jpg", website = "https://www.nps.gov/indu", sources = setOf(Source.PARKS),
+    )
+
     /** Stands in for a downloaded photo. */
     val photo: Bitmap by lazy {
         Bitmap.createBitmap(800, 520, Bitmap.Config.ARGB_8888).also { b ->

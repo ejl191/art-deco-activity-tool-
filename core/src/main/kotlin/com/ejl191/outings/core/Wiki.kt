@@ -161,33 +161,51 @@ class Wikivoyage(private val http: Http, private val at: Endpoints) {
     }
 }
 
+/** One thing Wikidata knows about, with where it is. */
+internal class Item(private val row: JsonElement, val id: String, val name: String, val at: Point) {
+    val about = value("itemDescription")
+    val article = value("article")?.substringAfter("/wiki/")?.let { java.net.URLDecoder.decode(it, "UTF-8").replace('_', ' ') }
+    fun value(key: String) = row[key]["value"].text()
+
+    companion object {
+        private fun middle(center: Point) = "\"Point(${Osm.coord(center.longitude)} ${Osm.coord(center.latitude)})\"^^geo:wktLiteral"
+        fun near(center: Point, km: Double) = "SERVICE wikibase:around { ?item wdt:P625 ?where . bd:serviceParam wikibase:center ${middle(center)} ; wikibase:radius \"$km\" . }"
+
+        /** Quicker than [near] when few things in the world are [what] and the area is wide. */
+        fun within(center: Point, km: Double, what: String) = "?item $what ; wdt:P625 ?where . FILTER(geof:distance(?where, ${middle(center)}) <= $km)"
+
+        /** Everything that fits [which] and is still there, with any [more] variables that it sets. */
+        suspend fun ask(http: Http, at: Endpoints, more: String, which: String, most: Int): List<Item> {
+            val query = """
+                SELECT ?item ?itemLabel ?itemDescription ?where ?article $more WHERE {
+                  $which
+                  FILTER NOT EXISTS { ?item wdt:P576 ?gone }
+                  FILTER NOT EXISTS { ?item wdt:P3999 ?shut }
+                  OPTIONAL { ?article schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
+                  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul" }
+                } LIMIT $most
+            """.trimIndent()
+            return http.json(at.wikidata.with("query" to query, "format" to "json"))["results"]["bindings"].list().mapNotNull { r ->
+                val id = r["item"]["value"].text()?.substringAfterLast('/') ?: return@mapNotNull null
+                val where = Regex("""Point\((\S+) (\S+)\)""").find(r["where"]["value"].text().orEmpty()) ?: return@mapNotNull null
+                Item(r, id, r["itemLabel"]["value"].text()?.takeIf { it != id } ?: return@mapNotNull null, Point(where.groupValues[2].toDouble(), where.groupValues[1].toDouble()))
+            }
+        }
+    }
+}
+
 /** Finds which places near a point have an Atlas Obscura page, from Wikidata, which keeps the page name for about 12,000 of them. */
 class Atlas(private val http: Http, private val at: Endpoints) {
     suspend fun around(center: Point, km: Double): List<Spot> {
-        val middle = "\"Point(${Osm.coord(center.longitude)} ${Osm.coord(center.latitude)})\"^^geo:wktLiteral"
         // Close by, it is quicker to start from what is near. Over a wide area, it is quicker to start from the list of pages.
-        val place = if (km <= EVERYTHING) "SERVICE wikibase:around { ?item wdt:P625 ?where . bd:serviceParam wikibase:center $middle ; wikibase:radius \"$km\" . } ?item wdt:P7772 ?atlas ."
-        else "?item wdt:P7772 ?atlas ; wdt:P625 ?where . FILTER(geof:distance(?where, $middle) <= $km)"
-        val query = """
-            SELECT ?item ?itemLabel ?itemDescription ?atlas ?where ?article WHERE {
-              $place
-              FILTER NOT EXISTS { ?item wdt:P576 ?gone }
-              FILTER NOT EXISTS { ?item wdt:P3999 ?shut }
-              OPTIONAL { ?article schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
-              SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul" }
-            } LIMIT 1000
-        """.trimIndent()
-        return http.json(at.wikidata.with("query" to query, "format" to "json"))["results"]["bindings"].list().mapNotNull { r ->
-            fun value(key: String) = r[key]["value"].text()
-            val item = value("item")?.substringAfterLast('/') ?: return@mapNotNull null
-            val name = value("itemLabel")?.takeIf { it != item } ?: return@mapNotNull null
-            val where = Regex("""Point\((\S+) (\S+)\)""").find(value("where").orEmpty()) ?: return@mapNotNull null
-            val about = value("itemDescription")
+        val which = if (km <= EVERYTHING) "${Item.near(center, km)} ?item wdt:P7772 ?atlas ."
+        else Item.within(center, km, "wdt:P7772 ?atlas")
+        return Item.ask(http, at, "?atlas", which, 1000).map { i ->
             // Atlas Obscura chose these, so ones that fit no other kind are curiosities rather than dropped.
-            val found = about?.let(Sorting::of) ?: Sorting.of(name).takeUnless { about != null && Sorting.over(about) } ?: Sorting.Found(Kind.CURIOSITY)
+            val found = i.about?.let(Sorting::of) ?: Sorting.of(i.name).takeUnless { i.about != null && Sorting.over(i.about) } ?: Sorting.Found(Kind.CURIOSITY)
             Spot(
-                id = "wd:$item", name = name, kind = found.kind, details = found.details + "offbeat", at = Point(where.groupValues[2].toDouble(), where.groupValues[1].toDouble()), about = about?.replaceFirstChar(Char::uppercase),
-                fame = 0.4, article = value("article")?.substringAfter("/wiki/")?.let { java.net.URLDecoder.decode(it, "UTF-8").replace('_', ' ') }, item = item, atlas = value("atlas"), sources = setOf(Source.ATLAS),
+                id = "wd:${i.id}", name = i.name, kind = found.kind, details = found.details + "offbeat", at = i.at, about = i.about?.replaceFirstChar(Char::uppercase),
+                fame = 0.4, article = i.article, item = i.id, atlas = i.value("atlas"), sources = setOf(Source.ATLAS),
             )
         }.distinctBy { it.id }
     }

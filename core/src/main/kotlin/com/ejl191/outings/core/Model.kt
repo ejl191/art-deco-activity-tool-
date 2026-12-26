@@ -36,6 +36,7 @@ enum class Kind(val label: String, val plural: String, val group: Group, val min
     SPA("Spa or baths", "spas and baths", Group.DO, 120, "10:00-19:00"),
     THEATER("Theater", "theaters", Group.DO, 150, "19:00-22:30"),
     CINEMA("Cinema", "cinemas", Group.DO, 130, "12:00-23:00"),
+    CAMP("Campground", "campgrounds", Group.DO, 60, "08:00-20:00", true),
     MARKET("Market", "markets", Group.DO, 60, "Mo-Sa 09:00-16:00"),
     SHOP("Shop", "shops", Group.DO, 30, "Mo-Sa 10:00-18:00"),
     RESTAURANT("Restaurant", "restaurants", Group.EAT, 75, "11:30-14:30,17:30-22:00"),
@@ -51,7 +52,13 @@ enum class Kind(val label: String, val plural: String, val group: Group, val min
 
 enum class Source(val label: String) {
     OSM("OpenStreetMap"), WIKIPEDIA("Wikipedia"), WIKIVOYAGE("Wikivoyage"), ATLAS("Atlas Obscura"),
-    GOOGLE("Google"), TICKETMASTER("Ticketmaster"),
+    GOOGLE("Google"), TICKETMASTER("Ticketmaster"), PARKS("National Park Service"), RECREATION("Recreation.gov"),
+    REGISTER("National Register of Historic Places"), CALENDAR("Local calendars"), SAVED("your Google Maps lists");
+
+    /** Asked with a key of the person's own. */
+    val keyed: Boolean get() = this in setOf(GOOGLE, TICKETMASTER, PARKS, RECREATION)
+    /** Lists things on certain dates, which change too often to keep. */
+    val dated: Boolean get() = this in setOf(TICKETMASTER, PARKS, CALENDAR)
 }
 
 @Serializable
@@ -67,9 +74,17 @@ data class Point(val latitude: Double, val longitude: Double) {
 
 /** When an event is on. [time] is missing while it is to be announced. */
 @Serializable
-data class Showing(val date: String, val time: String? = null, val venue: String? = null, val price: String? = null) {
+data class Showing(
+    val date: String, val time: String? = null, val venue: String? = null, val price: String? = null,
+    val end: String? = null, val allDay: Boolean = false,
+    /** Later dates it is on again during the trip. */
+    val again: List<String> = emptyList(),
+) {
     val day: LocalDate? get() = runCatching { LocalDate.parse(date) }.getOrNull()
     val minute: Int? get() = time?.let { Hours.clock(it) }
+    val finish: Int? get() = end?.let { Hours.clock(it) }?.takeIf { it > (minute ?: 0) }
+    /** A fair or a market, where any time will do, unlike a concert. */
+    val dropIn: Boolean get() = allDay || minute != null && (finish ?: 0) - minute!! >= 180
 }
 
 /** Somewhere to go. */
@@ -103,6 +118,10 @@ data class Spot(
     val price: Int? = null,
     val googleId: String? = null,
     val showing: Showing? = null,
+    /** The person's own Google Maps list it is on. */
+    val list: String? = null,
+    /** True when only the town is known, and [at] is its center. */
+    val rough: Boolean = false,
     val sources: Set<Source> = emptySet(),
     /** IDs the same place has in other sources. An answer to any one of them counts for all. */
     val also: Set<String> = emptySet(),

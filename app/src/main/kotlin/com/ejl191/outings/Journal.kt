@@ -30,6 +30,8 @@ data class Settings(
     val trip: String? = null,
     /** The offer to set tastes has been taken up or put away. */
     val tasteOffered: Boolean = false,
+    /** Calendars of towns and venues to look for events in. */
+    val calendars: List<LocalCalendar> = emptyList(),
 )
 
 /** An answer to a suggestion. */
@@ -120,7 +122,23 @@ class Journal(context: Context) {
         decode<Been>(c.getString(0))?.let { Past(it, c.getString(1)?.let { s -> decode<Spot>(s) }, c.getInt(2) == 1, c.getInt(3) == 1) }
     }.filterNotNull()
 
-    fun forgetPast() = save { db.delete("been", null, null); db.delete("fix", null, null); db.delete("setting", "name = 'home'", null) }
+    /** Adds saved places and reviews. A newer copy of a list replaces the older one. */
+    fun putKept(list: List<Been>) {
+        save {
+            val keys = list.map { it.key }.toSet()
+            val lists = list.map { it.kept?.list }.toSet()
+            all("SELECT id, json FROM been WHERE id LIKE '${Been.SAVED}%'") { it.getString(0) to decode<Been>(it.getString(1)) }
+                .filter { (id, b) -> id !in keys && b?.kept?.list in lists }.forEach { (id, _) -> db.delete("been", "id = ?", arrayOf(id)) }
+        }
+        putBeen(list, tracked = false)
+    }
+
+    /** Saved places the person still wants to see. */
+    fun wanted(): List<Spot> = past().mapNotNull { p -> p.spot?.takeIf { p.been.kept?.wanted == true }?.let { it.copy(list = p.been.kept!!.list, sources = it.sources + Source.SAVED) } }
+
+    fun forgetKept() = save { db.delete("been", "id LIKE '${Been.SAVED}%'", null) }
+
+    fun forgetPast() = save { db.delete("been", "id NOT LIKE '${Been.SAVED}%'", null); db.delete("fix", null, null); db.delete("setting", "name = 'home'", null) }
 
     fun putFix(f: Fix) = quietly { put("fix", "time" to f.time.epochSecond, "latitude" to f.at.latitude, "longitude" to f.at.longitude, "accuracy" to f.accuracy) }
     fun fixes(): List<Fix> = all("SELECT time, latitude, longitude, accuracy FROM fix ORDER BY time") { Fix(Point(it.getDouble(1), it.getDouble(2)), Instant.ofEpochSecond(it.getLong(0)), it.getDouble(3)) }

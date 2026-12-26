@@ -34,13 +34,17 @@ data class Screen(
     val search: SearchState = SearchState(),
     val learned: Learned = Learned(),
     val import: Import = Import(),
+    val adding: Adding = Adding(),
     val keys: Keys = Keys(),
     val searchesUsed: Int = 0,
     val identity: AppIdentity? = null,
     /** Tracking is on, but Android does not allow it. */
     val trackingBlocked: Boolean = false,
     val notice: Notice? = null,
-)
+) {
+    /** Whether anything the person has added can list events. */
+    val hasEvents: Boolean get() = keys.ticketmaster != null || keys.parks != null || settings.calendars.isNotEmpty()
+}
 
 /** Loads a picture. Tests supply their own. */
 val LocalPhotos = staticCompositionLocalOf<suspend (String) -> Bitmap?> { { null } }
@@ -88,6 +92,8 @@ fun HomeScreen(s: Screen, onNoticeShown: (Notice) -> Unit, actions: Actions) {
                     is Page.Place -> PlaceScreen(page.spot, s, actions)
                     Page.Tastes -> TastesScreen(s, actions)
                     Page.History -> HistoryScreen(s, actions)
+                    Page.SavedPlaces -> SavedScreen(s, actions)
+                    Page.Calendars -> CalendarsScreen(s, actions)
                     Page.KeyPage -> KeysScreen(s, actions)
                 }
             } else kept.SaveableStateProvider(tab.name) {

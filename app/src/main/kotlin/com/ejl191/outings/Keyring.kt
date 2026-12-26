@@ -15,12 +15,13 @@ import java.time.ZoneId
 /** The person's own keys, and how many Google searches they have used. Left out of Android's backup. */
 class Keyring(context: Context) {
     private val store = context.applicationContext.getSharedPreferences("keys", Context.MODE_PRIVATE)
-    private val state = MutableStateFlow(Keys(store.getString("google", null), store.getString("ticketmaster", null)))
+    private val state = MutableStateFlow(Keys(store.getString("google", null), store.getString("ticketmaster", null), store.getString("parks", null), store.getString("recreation", null)))
     val keys: StateFlow<Keys> = state
 
     fun put(keys: Keys) {
-        val tidy = Keys(keys.google?.trim()?.ifEmpty { null }, keys.ticketmaster?.trim()?.ifEmpty { null })
-        store.edit { putString("google", tidy.google); putString("ticketmaster", tidy.ticketmaster) }
+        fun tidy(s: String?) = s?.trim()?.ifEmpty { null }
+        val tidy = Keys(tidy(keys.google), tidy(keys.ticketmaster), tidy(keys.parks), tidy(keys.recreation))
+        store.edit { putString("google", tidy.google); putString("ticketmaster", tidy.ticketmaster); putString("parks", tidy.parks); putString("recreation", tidy.recreation) }
         state.value = tidy
     }
 
@@ -32,7 +33,7 @@ class Keyring(context: Context) {
     @Synchronized
     fun spend(n: Int, what: String = SEARCHES): Boolean {
         val next = used(what) + n
-        if (next > if (what == SEARCHES) SEARCH_LIMIT else LOOKUP_LIMIT) return false
+        if (next > if (what == LOOKUPS) LOOKUP_LIMIT else SEARCH_LIMIT) return false
         store.edit { putInt("$what ${month()}", next) }
         return true
     }
@@ -40,7 +41,9 @@ class Keyring(context: Context) {
     companion object {
         const val SEARCHES = "searches"
         const val LOOKUPS = "lookups"
-        /** Google gives 1,000 of these a month. The gap leaves room for a miscount. */
+        /** Finding a saved place by its name. */
+        const val NAMES = "names"
+        /** Google gives 1,000 of these a month, and at least as many searches by name. The gap leaves room for a miscount. */
         const val SEARCH_LIMIT = 900
         /** Google gives 5,000 of these a month. */
         const val LOOKUP_LIMIT = 4500

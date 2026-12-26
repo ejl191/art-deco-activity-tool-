@@ -37,6 +37,7 @@ class LaunchTest {
     @Volatile private var articlesBusy = false
     @Volatile private var articles = """{"query":{"pages":[]}}"""
 
+    @Volatile private var calendar = ""
     private val places = """{"elements":[
         {"type":"way","id":1,"center":{"lat":41.8662,"lon":-87.6169},"tags":{"name":"Field Museum","tourism":"museum","museum":"natural_history","wikidata":"Q1122595","wikipedia":"en:Field Museum","opening_hours":"24/7"}},
         {"type":"node","id":2,"lat":41.8827,"lon":-87.6233,"tags":{"name":"Armory Museum","tourism":"museum","museum":"military","opening_hours":"24/7"}},
@@ -54,13 +55,14 @@ class LaunchTest {
                     "/geo" -> MockResponse().setBody("""{"results":[{"name":"Chicago","latitude":41.8781,"longitude":-87.6298,"admin1":"Illinois","country":"United States","country_code":"US","timezone":"America/Chicago"}]}""")
                     "/wikidata" -> MockResponse().setBody("""{"results":{"bindings":[]}}""")
                     "/wikipedia" -> if (articlesBusy) MockResponse().setResponseCode(503) else MockResponse().setBody(articles)
+                    "/town.ics" -> MockResponse().setBody(calendar)
                     "/voyage" -> MockResponse().setBody("""{"query":{"pages":[]}}""")
                     else -> MockResponse().setResponseCode(500) // Weather is down, which must not matter.
                 }
             }
         }
         server.start()
-        app.endpoints = Endpoints(listOf(server.url("/osm")), server.url("/wikipedia"), server.url("/voyage"), server.url("/wikidata"), server.url("/google/"), server.url("/tm"), server.url("/geo"), server.url("/weather"))
+        app.endpoints = Endpoints(listOf(server.url("/osm")), server.url("/wikipedia"), server.url("/voyage"), server.url("/wikidata"), server.url("/google/"), server.url("/tm"), server.url("/geo"), server.url("/weather"), server.url("/nps/"), server.url("/rec/"))
     }
 
     @After fun stop() = server.shutdown()
@@ -225,6 +227,56 @@ class LaunchTest {
         assertEquals("Field Museum", past.spot!!.name)
         assertEquals(2, past.been.times)
         assertTrue(app.journal.taste().informed)
+    }
+
+    @Test fun `a Takeout zip brings in lists, and they come up first`() {
+        val file = File(app.cacheDir, "takeout.zip")
+        java.util.zip.ZipOutputStream(file.outputStream()).use { z ->
+            fun add(name: String, text: String) { z.putNextEntry(java.util.zip.ZipEntry(name)); z.write(text.toByteArray()); z.closeEntry() }
+            add("Takeout/Maps/My labeled places/Labeled places.json", """{"type":"FeatureCollection","features":[{"geometry":{"coordinates":[-87.6,41.8],"type":"Point"},"properties":{"address":"1 Secret St","name":"Home"}}]}""")
+            add("Takeout/Maps (your places)/Reviews.json", """{"type":"FeatureCollection","features":[{"geometry":{"coordinates":[-87.6260,41.8790],"type":"Point"},"properties":{"google_maps_url":"http://maps.google.com/?cid=1","five_star_rating_published":1,"location":{"name":"Siam House"}}}]}""")
+            add("Takeout/Saved/Want to go.csv", "Title,Note,URL,Comment\nRose Garden,,\"https://www.google.com/maps/search/41.8757,-87.6189\",\nA web page,,https://example.com/,\n")
+            add("Takeout/archive_browser.html", "<html>")
+        }
+        allow(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        stand(Point(41.8781, -87.6298))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            await("Near me, today")
+            scenario.onActivity { ViewModelProvider(it)[OutingsViewModel::class.java].apply { open(Page.SavedPlaces); readHistory(Uri.fromFile(file)) } }
+            await("Looked up 2 places and recognized 2")
+            tap("Back")
+            await("Near me, today")
+            tap("Near me, today")
+            await("On your list \"Want to go\"")
+            assertTrue(shows("Rose Garden"))
+            lateinit var model: OutingsViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[OutingsViewModel::class.java] }
+            rule.waitUntil(15_000) { rule.waitForIdle(); model.discover.value.waiting.isEmpty() }
+            assertTrue("one star hides it", model.discover.value.cards.none { it.spot.name == "Siam House" })
+        }
+        assertEquals(setOf("Rose Garden", "Siam House"), app.journal.past().map { it.been.name }.toSet())
+    }
+
+    @Test fun `a calendar adds events to the trip on screen`() {
+        val day = java.time.LocalDate.now()
+        calendar = "BEGIN:VCALENDAR\nX-WR-CALNAME:Loop Events\nBEGIN:VEVENT\nUID:1\nSUMMARY:Indoor Flea Market\nDTSTART;VALUE=DATE:${"$day".replace("-", "")}\nEND:VEVENT\nBEGIN:VEVENT\nUID:2\nSUMMARY:Zoning Board Meeting\nDTSTART;VALUE=DATE:${"$day".replace("-", "")}\nEND:VEVENT\nEND:VCALENDAR"
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            await("Where to?")
+            lateinit var model: OutingsViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[OutingsViewModel::class.java] }
+            val area = Area("Chicago", "Illinois, United States", Point(41.8781, -87.6298), "America/Chicago")
+            scenario.onActivity { model.go(area, day, day.plusDays(1), 10.0) }
+            rule.waitUntil(15_000) { rule.waitForIdle(); model.discover.value.let { it.total == 5 && it.waiting.isEmpty() } }
+            scenario.onActivity { model.open(Page.Calendars); model.addCalendar("${server.url("/town.ics")}", area) }
+            await("Added Loop Events. It lists 1 event in the next 60 days.")
+            rule.waitUntil(15_000) { rule.waitForIdle(); model.discover.value.let { it.total == 6 && it.waiting.isEmpty() } }
+            tap("Back")
+            await("Events")
+            tap("Events")
+            await("Indoor Flea Market")
+            scenario.onActivity { model.removeCalendar(app.journal.settings.value.calendars.single()) }
+            rule.waitUntil(15_000) { rule.waitForIdle(); model.discover.value.total == 5 }
+        }
     }
 
     @Test fun `tracking runs only while it is on and allowed`() = runBlocking {

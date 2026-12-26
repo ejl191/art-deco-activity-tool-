@@ -47,6 +47,15 @@ class Locator(private val context: Context) {
         )
     }
 
+    /** Finds an address near a town, or null when the phone has no service for it or finds nothing. */
+    suspend fun place(address: String, near: Area): Point? = withContext(Dispatchers.IO) {
+        val (lat, lon) = near.at
+        // An address without its town could be anywhere, so the town is added and the search kept to about 60 km.
+        val whole = if (near.name.lowercase() in address.lowercase()) address else listOf(address, near.name, near.region).filter { it.isNotEmpty() }.joinToString(", ")
+        @Suppress("DEPRECATION")
+        runCatching { Geocoder(context, Locale.US).getFromLocationName(whole, 1, lat - 0.55, lon - 0.8, lat + 0.55, lon + 0.8)?.firstOrNull() }.getOrNull()?.let { Point(it.latitude, it.longitude) }
+    }
+
     private suspend fun fresh(manager: LocationManager): Location? {
         val provider = listOf("fused", LocationManager.NETWORK_PROVIDER)
             .firstOrNull { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) } ?: return null

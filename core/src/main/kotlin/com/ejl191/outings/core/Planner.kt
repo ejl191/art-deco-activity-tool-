@@ -85,6 +85,7 @@ class Planner(
     }
 
     private fun node(s: Spot, d: LocalDate, suggested: Boolean = false): Node? {
+        if (s.kind == Kind.CAMP) return null
         val opening = Opening.of(s, d)
         val spans = when (opening) {
             is Opening.Open -> opening.spans
@@ -92,9 +93,9 @@ class Planner(
             Opening.Unknown -> Hours.parse(s.kind.usual)?.on(d, s.at).orEmpty().ifEmpty { return null }
         }
         // An event begins when it begins. Anything else can be cut a little short to fit.
-        val timed = s.showing?.minute != null
+        val timed = s.showing?.minute != null && !s.showing.dropIn
         val minutes = if (timed) s.kind.minutes else minOf(s.kind.minutes, spans.maxOf { it.to - it.from })
-        return Node(s, null, minutes, if (timed) spans.map { Span(it.from, it.from + minutes) } else spans, opening is Opening.Open && (s.showing == null || timed), suggested)
+        return Node(s, null, minutes, if (timed) spans.map { Span(it.from, it.from + minutes) } else spans, opening is Opening.Open && (s.showing == null || timed || s.showing.dropIn), suggested)
     }
 
     /** Walks through the day, or gives null if something would be shut or the day would run over. */
@@ -169,6 +170,7 @@ class Planner(
     }
 
     private fun why(s: Spot, full: Boolean): String = when {
+        s.kind == Kind.CAMP -> "Somewhere to stay, so it is not given a time"
         s.showing != null && s.showing.day !in days -> "Not on during your dates"
         days.all { Opening.of(s, it) == Opening.Closed } -> "Closed on your dates"
         full -> "No room left. Add a day or choose a fuller pace"

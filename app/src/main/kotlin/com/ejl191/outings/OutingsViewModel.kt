@@ -2,6 +2,7 @@ package com.ejl191.outings
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -133,7 +134,7 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
             val fresh = !again && kept != null && kept.problems.isEmpty() && kept.spots.isNotEmpty() && System.currentTimeMillis() / 1000 - kept.time < FRESH
             if (kept != null) found.value = kept
             // Kept places are good for a few days. Google's cannot be kept and events change, so those are asked for each time the app opens.
-            ask(trip, if (fresh) setOf(Source.GOOGLE, Source.TICKETMASTER) else null, kept, again)
+            ask(trip, if (fresh) Source.entries.filter { it == Source.GOOGLE || it.dated || it !in kept!!.asked }.toSet() else null, kept, again)
             persist(trip)
         }
     }
@@ -165,12 +166,12 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
         val key = "${trip.id} ${trip.area.at} ${trip.reach}"
         val spend: suspend (Int) -> Boolean = { n -> withContext(io) { keyring.spend(n) } }
         val others = if (only == null) emptyMap() else known?.problems.orEmpty().filterKeys { it !in only }
-        outings.finder.find(trip, if (paidFor == key && !again) keys.value.copy(google = null) else keys.value, now(trip).toLocalDate(), zone(trip), only, known?.spots.orEmpty(), spend).collect { f ->
+        outings.finder.find(trip, if (paidFor == key && !again) keys.value.copy(google = null) else keys.value, now(trip).toLocalDate(), zone(trip), only, known?.spots.orEmpty(), settings.value.calendars, spend).collect { f ->
             if (f.waiting.isEmpty() && f.time == 0L) return@collect // Nothing to ask for.
             // Until everything has answered, what was known fills the gaps.
             val old = if (only != null || f.waiting.isNotEmpty() || f.problems.isNotEmpty()) known?.spots.orEmpty() else emptyList()
             val spots = withContext(Dispatchers.Default) { if (old.isEmpty()) f.spots else Merge.all(listOf(old, f.spots)) }
-            found.value = Found(spots, f.waiting, others + f.problems, if (only == null || known == null) f.time else known.time)
+            found.value = Found(spots, f.waiting, others + f.problems, if (only == null || known == null) f.time else known.time, f.asked + if (only == null) emptySet() else known?.asked.orEmpty())
             if (f.waiting.isEmpty()) {
                 if (keys.value.google != null && Source.GOOGLE !in f.problems) paidFor = key
                 if (spots.isNotEmpty()) withContext(io) { journal.putFound(trip, found.value) }
@@ -189,13 +190,22 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
                 val taste = journal.taste()
                 if (t == null) return@withContext Triple(null, emptyList(), taste.informed)
                 val skip = journal.answers().filter { it.verdict != Verdict.LATER || it.trip == t.id }.flatMap { it.spot.ids }.toSet()
-                val cards = Deck.order(f.spots, taste, t, now(t), skip, g)
+                val cards = Deck.order(places(t, f), taste, t, now(t), skip, g)
                 val held = shown?.let { ids -> cards.firstOrNull { c -> c.spot.ids.any { it in ids } } }
                 val order = if (held == null) cards else listOf(held) + (cards - held)
                 shown = order.firstOrNull()?.spot?.ids
                 Triple(t, order, taste.informed)
             }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, Triple(null, emptyList(), false))
+
+    /** What was found, along with places in reach that the person saved in Google Maps. */
+    private fun places(t: Trip, f: Found): List<Spot> {
+        val wanted = journal.wanted().filter { it.at.to(t.area.at) <= t.reach }
+        if (wanted.isEmpty()) return f.spots
+        joined?.takeIf { it.first === f && it.second == wanted }?.let { return it.third }
+        return Merge.all(listOf(f.spots, wanted)).also { joined = Triple(f, wanted, it) }
+    }
+    @Volatile private var joined: Triple<Found, List<Spot>, List<Spot>>? = null
 
     private val asking = combine(found, weather, locating, message, trying) { f, w, l, m, t -> Discover(waiting = f.waiting, problems = f.problems, trying = t, weather = w, locating = l, message = m, total = f.spots.size) }
 
@@ -302,7 +312,8 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
                     val taste = journal.taste()
                     val wanted = likes.value.here.filter { !it.done }.map { it.spot }.filter { it.id !in out }
                     val answered = journal.answers().filter { it.verdict != Verdict.LATER || it.trip == t.id }.flatMap { it.spot.ids }.toSet()
-                    val more = Deck.order(found.value.spots, taste, t, now, answered + out, setOf(Group.SEE, Group.DO), 90) + Deck.order(found.value.spots, taste, t, now, answered + out, setOf(Group.EAT), 200)
+                    val all = places(t, found.value)
+                    val more = Deck.order(all, taste, t, now, answered + out, setOf(Group.SEE, Group.DO), 90).filter { it.spot.kind != Kind.CAMP } + Deck.order(all, taste, t, now, answered + out, setOf(Group.EAT), 200)
                     // Leave a few minutes to get out of the door.
                     val soon = if (days.first() == now.toLocalDate()) mapOf(days.first() to (now.hour * 60 + now.minute + 14) / 15 * 15) else emptyMap()
                     // Close by, it hardly matters where a day begins. For a day trip the drive out does.
@@ -365,8 +376,9 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
         importing.value = Import(busy = true)
         viewModelScope.launch {
             importing.value = try {
-                val been = withContext(io) { outings.contentResolver.openInputStream(file)?.use(::readFile) ?: throw IOException() }
-                withContext(io) { journal.putBeen(been, tracked = false) }
+                val been = withContext(io) { outings.contentResolver.openInputStream(file)?.use { readFile(it, name(file)) } ?: throw IOException() }
+                val (saved, visits) = been.partition { it.kept != null }
+                withContext(io) { if (visits.isNotEmpty()) journal.putBeen(visits, tracked = false); if (saved.isNotEmpty()) journal.putKept(saved) }
                 if (been.isEmpty()) Import(message = "The file has no visits in it, apart from home and work.") else identify()
             } catch (e: Timeline.Unreadable) {
                 Import(message = e.message)
@@ -376,20 +388,42 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
         }
     }
 
-    /** Takes a Timeline file as it is, or a Google Takeout zip with monthly files inside. */
-    internal fun readFile(input: InputStream): List<Been> {
+    /** The name the file was saved under, which for a list is the name of the list. */
+    private fun name(file: Uri): String = runCatching {
+        outings.contentResolver.query(file, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull() ?: file.lastPathSegment.orEmpty().substringAfterLast('/')
+
+    /** Reads one file of whichever sort it turns out to be. */
+    private fun readPart(input: InputStream, name: String): List<Been> {
+        val start = BufferedInputStream(input).apply { mark(PEEK) }
+        val head = ByteArray(PEEK)
+        var n = 0
+        while (n < PEEK) { val more = start.read(head, n, PEEK - n); if (more < 0) break; n += more }
+        start.reset()
+        val text = head.decodeToString(0, n)
+        return when {
+            "\"FeatureCollection\"" in text || "\"features\"" in text -> Saved.json(start.reader())
+            text.trimStart('\uFEFF', ' ', '\n', '\r', '\t').firstOrNull().let { it == '{' || it == '[' } -> Timeline.read(start.reader())
+            name.endsWith(".csv", ignoreCase = true) || "http" in text -> Saved.csv(name.substringAfterLast('/').replace(Regex("""(?:\s*\(\d+\))?\.csv$""", RegexOption.IGNORE_CASE), "").ifBlank { "Saved places" }, start.reader().readText()).ifEmpty { throw Timeline.Unreadable("This list has no Google Maps places in it.") }
+            else -> throw Timeline.Unreadable("This is not a file the app can read. Choose Timeline.json, or the zip from Google Takeout.")
+        }
+    }
+
+    /** Takes a Timeline file, a list or reviews as they are, or a Google Takeout zip with any of them inside. */
+    internal fun readFile(input: InputStream, name: String = ""): List<Been> {
         val start = BufferedInputStream(input).apply { mark(4) }
         val zipped = start.read() == 'P'.code && start.read() == 'K'.code
         start.reset()
-        if (!zipped) return Timeline.read(start.reader())
+        if (!zipped) return readPart(start, name)
         val all = mutableListOf<Been>()
         var any = false
         ZipInputStream(start).use { zip ->
-            generateSequence { zip.nextEntry }.filter { it.name.endsWith(".json") && ("Semantic" in it.name || "Timeline" in it.name) }.forEach { _ ->
-                try { all += Timeline.read(zip.reader()); any = true } catch (_: Timeline.Unreadable) { }
+            // Raw positions run to hundreds of megabytes and say nothing the monthly files do not.
+            generateSequence { zip.nextEntry }.filter { (it.name.endsWith(".json") || it.name.endsWith(".csv")) && !it.name.endsWith("Records.json") }.forEach { entry ->
+                try { all += readPart(zip, entry.name); any = true } catch (_: Timeline.Unreadable) { }
             }
         }
-        if (!any) throw Timeline.Unreadable("This zip has no Timeline files in it.")
+        if (!any) throw Timeline.Unreadable("This zip has no Timeline, saved places or reviews in it.")
         // Monthly files each count their own visits, so add them up.
         return all.groupBy { it.key }.values.map { same -> same.first().copy(times = same.sumOf { it.times }, last = same.maxOf { it.last }, away = same.any { it.away }) }
     }
@@ -397,14 +431,14 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
     /** Finds out what visited places are. The most telling come first: trips, then places gone back to, then the latest. */
     private suspend fun identify(): Import {
         val left = withContext(io) { journal.past().filter { !it.checked }.map { it.been } }
-            .sortedWith(compareByDescending<Been> { it.away }.thenByDescending { it.times }.thenByDescending { it.last })
+            .sortedWith(compareByDescending<Been> { it.kept != null }.thenByDescending { it.away }.thenByDescending { it.times }.thenByDescending { it.last })
         val total = minOf(left.size, MOST_VISITS)
         var done = 0
         var known = 0
         for (batch in left.take(MOST_VISITS).chunked(20)) {
             importing.value = Import(busy = true, done = done, total = total)
             val spots = try {
-                outings.finder.identify(batch, keys.value.google, { n -> withContext(io) { keyring.spend(n, Keyring.LOOKUPS) } })
+                outings.finder.identify(batch, keys.value.google, { n -> withContext(io) { keyring.spend(n, Keyring.LOOKUPS) } }, { withContext(io) { keyring.spend(1, Keyring.NAMES) } })
             } catch (_: IOException) {
                 return Import(done = done, total = total, message = "Looked up $done of $total places, then lost the connection to OpenStreetMap. The rest will be tried next time you open the app.")
             }
@@ -424,6 +458,47 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
     }
 
     override fun forgetHistory() { save { journal.forgetPast(); notices.value = Notice("Forgot everywhere you have been") } }
+
+    override fun forgetSaved() { save { journal.forgetKept(); notices.value = Notice("Forgot your saved places and reviews") } }
+
+    // Calendars
+
+    private val calendar = MutableStateFlow(Adding())
+    val adding: StateFlow<Adding> = calendar
+
+    override fun addCalendar(link: String, area: Area) {
+        if (calendar.value.busy) return
+        val count = calendar.value.count
+        calendar.value = Adding(busy = true, count = count)
+        viewModelScope.launch {
+            calendar.value = try {
+                val (c, on) = outings.finder.calendars.open(link, area, LocalDate.now())
+                withContext(io) { journal.update { s -> s.copy(calendars = s.calendars.filter { it.url != c.url } + c) } }
+                again()
+                Adding(message = "Added ${c.name}. " + when (on) { 0 -> "It lists nothing to go to in the next 60 days."; 1 -> "It lists 1 event in the next 60 days."; else -> "It lists $on events in the next 60 days." }, count = count + 1)
+            } catch (e: Said) {
+                Adding(message = e.message, count = count)
+            } catch (_: IOException) {
+                Adding(message = "That link could not be opened. Check it, and your connection.", count = count)
+            }
+        }
+    }
+
+    override fun removeCalendar(calendar: LocalCalendar) {
+        this.calendar.update { it.copy(message = null) }
+        viewModelScope.launch { withContext(io) { journal.update { s -> s.copy(calendars = s.calendars - calendar) } }; again() }
+    }
+
+    /** Asks the calendars afresh for the trip on screen, once whatever is under way has finished. */
+    private fun again() {
+        val before = looking
+        looking = viewModelScope.launch {
+            before?.join()
+            val trip = current.value ?: return@launch
+            found.update { f -> f.copy(spots = f.spots.filterNot { it.sources == setOf(Source.CALENDAR) }, problems = f.problems - Source.CALENDAR) }
+            ask(trip, setOf(Source.CALENDAR), found.value, again = false)
+        }
+    }
 
     override fun track(on: Boolean) {
         save { journal.update { it.copy(tracking = on) } }
@@ -452,5 +527,7 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
         /** How long to leave a busy service alone, each time. */
         val ASK_AGAIN = listOf(20_000L, 40_000L, 80_000L)
         const val DOUBLE_TAP = 350_000_000L
+        /** Enough of a file to tell what sort it is. */
+        private const val PEEK = 8192
     }
 }

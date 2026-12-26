@@ -54,6 +54,10 @@ class ScreensTest {
         override fun track(on: Boolean) { asked += "track $on" }
         override fun browse(url: String) { asked += url }
         override fun copy(label: String, text: String) { asked += "$label $text" }
+        override fun chooseHistory() { asked += "choose" }
+        override fun forgetSaved() { asked += "forget saved" }
+        override fun addCalendar(link: String, area: Area) { asked += "add $link ${area.name}" }
+        override fun removeCalendar(calendar: LocalCalendar) { asked += "remove ${calendar.name}" }
     }
 
     private fun show(palette: Palette = Palette.MIDNIGHT) = rule.setContent {
@@ -244,6 +248,65 @@ class ScreensTest {
         shot("history-lower")
     }
 
+    @Test fun `saved places and reviews`() {
+        screen = screen.copy(pages = listOf(Page.SavedPlaces), learned = Learned(visits = f.past + f.saved), import = Import(message = "Looked up 6 places and recognized 5 as somewhere you might go for fun."))
+        show()
+        shot("saved")
+        reach("Choose the file").performClick()
+        reach("Open Google Takeout").performClick()
+        rule.onNodeWithText("Recognized 2 of 3: Garfield Park Conservatory, Money Museum").performScrollTo()
+        shot("saved-lower")
+        reach("Forget all of this").performClick()
+        assertEquals(listOf("choose", "https://takeout.google.com/", "forget saved"), asked)
+        // Visits and saved places are kept apart.
+        screen = screen.copy(pages = listOf(Page.History))
+        rule.onNodeWithText("Exchequer Pub").assertExists()
+        rule.onNodeWithText("The Berghoff").assertDoesNotExist()
+    }
+
+    @Test fun `adding a calendar`() {
+        screen = screen.copy(pages = listOf(Page.Calendars), settings = screen.settings.copy(calendars = f.calendars))
+        show()
+        rule.onNodeWithText("Calendar link").performTextInput("town.example/events")
+        shot("calendars")
+        reach("Add").performClick()
+        assertEquals("add town.example/events Chicago", asked.last())
+        // Another town can be chosen, and the link is kept meanwhile.
+        rule.onNodeWithContentDescription("Change the town").performScrollTo().performClick()
+        rule.onNodeWithText("Town its events are in").performScrollTo().performTextInput("chi")
+        reach("Illinois, United States").performClick()
+        reach("Add").performClick()
+        assertEquals(2, asked.count { it == "add town.example/events Chicago" })
+        screen = screen.copy(adding = Adding(message = "Added Town of Bennington. It lists 12 events in the next 60 days.", count = 1))
+        rule.onNodeWithText("town.example/events").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Remove Chicago Public Library").performScrollTo().performClick()
+        assertEquals("remove Chicago Public Library", asked.last())
+        shot("calendars-lower")
+    }
+
+    @Test fun `a local event, and a place on a saved list`() {
+        screen = screen.copy(settings = screen.settings.copy(calendars = f.calendars), discover = screen.discover.copy(cards = listOf(f.card(f.fair), f.card(f.lookingglass, "On your list \"Want to go\""))))
+        show()
+        rule.onNodeWithText("Events").assertExists()
+        rule.onNodeWithText("Event at Shed 4").assertExists()
+        rule.onNodeWithText("Today from 9:00 AM to 1:00 PM. Also on 2 more days, until Dec 30").assertExists()
+        shot("discover-local")
+        tap("Yes")
+        rule.onNodeWithText("On your list \"Want to go\"").assertExists()
+        screen = screen.copy(pages = listOf(Page.Place(f.fair)))
+        rule.onNodeWithText("Website").assertExists()
+        rule.onNodeWithText("Distance").assertDoesNotExist()
+        shot("place-local")
+    }
+
+    @Test fun `a national park visitor center`() {
+        screen = screen.copy(pages = listOf(Page.Place(f.dunes)))
+        show()
+        rule.onNodeWithText("Photo from the National Park Service.").assertExists()
+        rule.onNodeWithText("Hours from the National Park Service.").assertExists()
+        shot("place-park")
+    }
+
     @Test fun keys() {
         screen = screen.copy(pages = listOf(Page.KeyPage), searchesUsed = 24)
         show()
@@ -256,6 +319,12 @@ class ScreensTest {
         rule.onNodeWithContentDescription("Copy SHA-1 fingerprint").performScrollTo().performClick()
         assertTrue(asked.last().endsWith("AB:AB"))
         shot("keys-saved")
+        rule.onNodeWithText("National Park Service key").performScrollTo().performTextInput("park-key-12345678")
+        rule.onAllNodesWithText("Save").onFirst().performScrollTo()
+        rule.onAllNodesWithText("Save")[1].performScrollTo().performClick()
+        assertEquals("park-key-12345678", screen.keys.parks)
+        rule.onNodeWithText("Recreation.gov key").performScrollTo()
+        shot("keys-lower")
     }
 
     @Test fun settings() {

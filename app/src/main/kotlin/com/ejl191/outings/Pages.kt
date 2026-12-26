@@ -19,7 +19,13 @@ sealed interface Page {
     /** Google history and learning from where the phone goes. */
     @Serializable data object History : Page
 
-    /** Google and Ticketmaster keys. */
+    /** Google Maps lists and reviews. */
+    @Serializable data object SavedPlaces : Page
+
+    /** Calendars of towns and venues. */
+    @Serializable data object Calendars : Page
+
+    /** The person's own keys. */
     @Serializable data object KeyPage : Page
 }
 
@@ -54,6 +60,9 @@ data class Learned(val ruledOut: List<Answer> = emptyList(), val visits: List<Pa
 
 /** A history file being read. [done] of [total] places have been looked up. */
 data class Import(val busy: Boolean = false, val done: Int = 0, val total: Int = 0, val message: String? = null)
+
+/** A calendar link being checked, and how that went. */
+data class Adding(val busy: Boolean = false, val message: String? = null, /** Goes up with each one added, which clears the field. */ val count: Int = 0)
 
 data class PlanState(val plan: Itinerary? = null, val busy: Boolean = false, /** Something changed since it was built. */ val stale: Boolean = false)
 
@@ -90,6 +99,9 @@ interface Actions {
     fun putKeys(keys: Keys) {}
     fun chooseHistory() {}
     fun forgetHistory() {}
+    fun forgetSaved() {}
+    fun addCalendar(link: String, area: Area) {}
+    fun removeCalendar(calendar: LocalCalendar) {}
     fun track(on: Boolean) {}
 
     fun browse(url: String) {}

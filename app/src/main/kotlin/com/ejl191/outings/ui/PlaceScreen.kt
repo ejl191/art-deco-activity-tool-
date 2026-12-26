@@ -32,7 +32,7 @@ private fun About(spot: Spot, answer: Answer?, s: Screen, actions: Actions, modi
     PageTitle(spot.name, spot.kind.label + (Details.main(spot.details)?.takeIf { it !in setOf("offbeat", "free") }?.let { ", ${Details.word(it)}" } ?: ""), actions::back)
     if (spot.photo != null) {
         Picture(spot, Modifier.fillMaxWidth().height(230.dp))
-        Help("Photo from the Wikipedia article, where its author is credited.")
+        Help(when { "nps.gov" in spot.photo!! -> "Photo from the National Park Service."; "recreation.gov" in spot.photo!! -> "Photo from Recreation.gov."; else -> "Photo from the Wikipedia article, where its author is credited." })
     }
     spot.about?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
     Panel("When") {
@@ -46,20 +46,21 @@ private fun About(spot: Spot, answer: Answer?, s: Screen, actions: Actions, modi
                     Text(m.opening(spot, d, null), style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            if (spot.hours != null) Help(if (spot.googleHours) "Hours from Google Maps. Holidays may differ." else "Hours kept by volunteers. Holidays may differ.", Modifier.padding(top = 8.dp))
+            if (spot.hours != null) Help(if (spot.googleHours) "Hours from Google Maps. Holidays may differ." else if (Source.PARKS in spot.sources && Source.OSM !in spot.sources) "Hours from the National Park Service." else "Hours kept by volunteers. Holidays may differ.", Modifier.padding(top = 8.dp))
         }
     }
     Panel("Details") {
         Facts(
-            "Distance" to trip?.let { m.distance(it.area.at.to(spot.at)) }, "Typical visit" to Planner.length(spot.kind.minutes),
+            "Distance" to trip?.takeIf { !spot.rough }?.let { m.distance(it.area.at.to(spot.at)) }, "Typical visit" to Planner.length(spot.kind.minutes),
             "Rating" to spot.rating?.let { "$it on Google Maps" }, "Price" to (spot.price?.let { "$".repeat(it) } ?: spot.showing?.price), "Address" to spot.address, "Venue" to spot.showing?.venue,
         )
         FlowRow(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton({ actions.map(spot) }) { Text("Map") }
-            spot.website?.let { w -> TextButton({ actions.browse(w) }) { Text(if (spot.showing != null) "Tickets" else "Website") } }
+            spot.website?.let { w -> TextButton({ actions.browse(w) }) { Text(if (Source.TICKETMASTER in spot.sources) "Tickets" else "Website") } }
             spot.atlasUrl?.let { w -> TextButton({ actions.browse(w) }) { Text("Atlas Obscura") } }
             spot.articleUrl?.let { w -> TextButton({ actions.browse(w) }) { Text("Wikipedia") } }
         }
+        if (spot.rough) Help("The exact spot is not listed, so plans use the middle of the area.", Modifier.padding(top = 4.dp))
         Help("Found in ${spot.sources.joinToString { it.label }}", Modifier.padding(top = 4.dp))
     }
     if (answer != null) Panel("On Your List") {

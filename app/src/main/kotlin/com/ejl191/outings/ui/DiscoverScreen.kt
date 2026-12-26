@@ -62,7 +62,7 @@ fun DiscoverScreen(s: Screen, actions: Actions) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val all = d.groups.size == Group.entries.size
             FilterChip(all, { actions.show(Group.entries.toSet()) }, { Text("All") })
-            Group.entries.filter { it != Group.EVENTS || s.keys.ticketmaster != null }.forEach { g -> FilterChip(!all && g in d.groups, { actions.show(setOf(g)) }, { Text(g.label) }) }
+            Group.entries.filter { it != Group.EVENTS || s.hasEvents }.forEach { g -> FilterChip(!all && g in d.groups, { actions.show(setOf(g)) }, { Text(g.label) }) }
         }
         val card = d.cards.firstOrNull()
         val waiting = d.waiting.isNotEmpty() || d.locating
@@ -152,6 +152,8 @@ fun Picture(spot: Spot, modifier: Modifier = Modifier) {
 /** "Museum, 0.8 mi away" */
 internal fun Spot.caption(km: Double, m: Measures, here: Boolean): String {
     val what = showing?.venue?.let { "${kind.label} at $it" } ?: kind.label
+    // Only the town is known, so a distance would be a guess.
+    if (rough) return what
     return "$what, ${m.distance(km)} " + if (here) "away" else "from the center"
 }
 
@@ -160,7 +162,11 @@ internal fun Spot.timing(trip: Trip, s: Screen): String {
     val today = s.now.toLocalDate()
     showing?.let { w ->
         val day = w.day?.let { if (it == today) "Today" else it.format(WeekdayDate) } ?: w.date
-        return listOfNotNull(day + (w.minute?.let { " at ${s.settings.measures.clock(it)}" } ?: ", time to be announced"), w.price).joinToString(". ")
+        val m = s.settings.measures
+        val time = w.minute?.let { t -> w.finish?.takeIf { w.dropIn }?.let { " from ${m.clock(t)} to ${m.clock(it)}" } ?: " at ${m.clock(t)}" } ?: if (w.allDay) ", all day" else ", time to be announced"
+        val more = w.again.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val again = when (more.size) { 0 -> null; 1 -> "Also on ${Measures.dates(more[0], more[0])}"; else -> "Also on ${more.size} more days, until ${Measures.dates(more.last(), more.last())}" }
+        return listOfNotNull(day + time, again, w.price).joinToString(". ")
     }
     val days = trip.days(today)
     if (days.size <= 1) return s.settings.measures.opening(this, days.firstOrNull() ?: today, s.now)

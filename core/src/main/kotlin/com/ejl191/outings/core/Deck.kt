@@ -31,7 +31,11 @@ sealed interface Opening {
 
     companion object {
         fun of(s: Spot, date: LocalDate): Opening {
-            s.showing?.let { return if (it.day == date) Open(listOf(Span(it.minute ?: 0, (it.minute ?: 0) + s.kind.minutes))) else Closed }
+            s.showing?.let { w ->
+                if (w.day != date) return Closed
+                val from = w.minute ?: if (w.allDay) 9 * 60 else 0
+                return Open(listOf(Span(from, if (w.allDay) 17 * 60 else w.finish?.takeIf { w.dropIn } ?: (from + s.kind.minutes))))
+            }
             val spans = Hours.parse(s.hours)?.on(date, s.at) ?: return Unknown
             return if (spans.isEmpty()) Closed else Open(spans)
         }
@@ -52,17 +56,18 @@ object Deck {
             // Never suggest what is known to be shut the whole time.
             if (days.isNotEmpty() && opening.all { it == Opening.Closed }) return@mapNotNull null
             val today = days.firstOrNull() == now.toLocalDate()
-            if (days.size == 1 && today && (opening.first() as? Opening.Open)?.spans?.none { (if (s.showing != null) it.from else it.to - 30) > minute } == true) return@mapNotNull null
+            if (days.size == 1 && today && (opening.first() as? Opening.Open)?.spans?.none { (if (s.showing?.dropIn == false) it.from else it.to - 30) > minute } == true) return@mapNotNull null
             val away = trip.area.at.to(s.at)
-            Card(s, taste.reason(s), score(s, taste, away, trip.reach), away)
+            Card(s, s.list?.let { "On your list \"$it\"" } ?: taste.reason(s), score(s, taste, away, trip.reach), away)
         }.sortedByDescending { it.score }
         return vary(cards, limit)
     }
 
     fun score(s: Spot, taste: Taste, away: Double, reach: Double): Double =
-        1.3 * taste.fit(s) + 0.9 * s.fame + 0.25 * ((s.rating ?: 4.0) - 4.0) +
+        1.3 * taste.fit(s).let { if (s.list != null) maxOf(it, 0.0) else it } + 0.9 * s.fame + 0.25 * ((s.rating ?: 4.0) - 4.0) +
             (if (Source.ATLAS in s.sources) 0.12 else 0.0) + (if (Source.WIKIVOYAGE in s.sources) 0.12 else 0.0) +
-            (if (s.photo != null || s.about != null) 0.05 else 0.0) - 0.3 * (away / reach.coerceAtLeast(1.0)).coerceAtMost(1.5)
+            // They have said they want to go, which beats any guess.
+            (if (s.list != null) 1.5 else 0.0) + (if (s.photo != null || s.about != null) 0.05 else 0.0) - 0.3 * (away / reach.coerceAtLeast(1.0)).coerceAtMost(1.5)
 
     /** Keeps the same kind of place from coming up over and over, and on a wide search the places close by from hiding those farther out. */
     private fun vary(cards: List<Card>, limit: Int): List<Card> {

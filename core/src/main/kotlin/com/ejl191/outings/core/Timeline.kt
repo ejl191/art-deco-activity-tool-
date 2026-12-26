@@ -17,9 +17,16 @@ data class Been(
     val at: Point, val times: Int, val last: Long, val placeId: String? = null, val name: String? = null,
     /** True when it was far from home. What people do on trips says more about what they enjoy. */
     val away: Boolean = false,
+    /** Set when it comes from the person's saved places or reviews, not from a visit. */
+    val kept: Kept? = null,
 ) {
     /** The same place gets the same key each time a file is opened. */
-    val key: String get() = placeId ?: "%.3f,%.3f".format(java.util.Locale.US, at.latitude, at.longitude)
+    val key: String get() = kept?.let { "$SAVED${it.list ?: "review"} $name %.3f,%.3f".format(java.util.Locale.US, at.latitude, at.longitude) } ?: placeId ?: "%.3f,%.3f".format(java.util.Locale.US, at.latitude, at.longitude)
+
+    companion object {
+        /** What the keys of saved places begin with. */
+        const val SAVED = "saved "
+    }
 }
 
 /**
@@ -40,7 +47,7 @@ object Timeline {
             e["frequentPlaces"].list().filter { it["label"].text() == "HOME" }.mapNotNullTo(homes) { point(it["placeLocation"]) }
             visit(e, homes)?.let(visits::add)
         }
-        if (!known) throw Unreadable("This does not look like a Timeline export.")
+        if (!known) throw Unreadable("This is not a Timeline export or a list of saved places.")
         return gather(visits, homes)
     }
 
@@ -151,7 +158,7 @@ internal object JsonParts {
                     }
                 }
             }
-            else -> throw Timeline.Unreadable("This is not a Timeline export. Choose the file named Timeline.json.")
+            else -> throw Timeline.Unreadable("This is not a file the app can read. Choose Timeline.json, or the zip from Google Takeout.")
         }
     }
 
