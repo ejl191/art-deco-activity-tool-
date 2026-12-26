@@ -46,7 +46,7 @@ class FinderTest {
         finder = Finder(
             Http(retryDelays = emptyList()),
             Endpoints(listOf(url("/osm1"), url("/osm2")), url("/wikipedia"), url("/voyage"), url("/wikidata"), url("/google/"), url("/tm"), url("/geo"), url("/weather")),
-            AppIdentity("com.example", "AB12"),
+            AppIdentity("com.example", "AB12"), rest = 0,
         )
         answers["/osm1"] = ok("""{"elements":[
             {"type":"way","id":1,"center":{"lat":41.8662,"lon":-87.6169},"tags":{"name":"Field Museum","tourism":"museum","wikidata":"Q1122595","wikipedia":"en:Field Museum of Natural History","opening_hours":"Mo-Su 09:00-17:00","website":"https://www.fieldmuseum.org"}},
@@ -56,7 +56,7 @@ class FinderTest {
             {"type":"node","id":5,"lat":41.88,"lon":-87.63,"tags":{"name":"Private Park","leisure":"park","access":"private"}},
             {"type":"way","id":6,"center":{"lat":41.8794,"lon":-87.6290},"tags":{"name":"Field Building","building:architecture":"art_deco","wikidata":"Q5447050"}}]}""")
         answers["/wikipedia"] = ok("""{"query":{"pages":[
-            {"pageid":10,"title":"Field Museum of Natural History","coordinates":[{"lat":41.8663,"lon":-87.617}],"description":"Natural history museum in Chicago, Illinois","length":60000,"pageprops":{"wikibase_item":"Q1122595"},"thumbnail":{"source":"https://x/field.jpg"}},
+            {"pageid":10,"title":"Field Museum of Natural History","coordinates":[{"lat":41.8663,"lon":-87.617}],"description":"Natural history museum in Chicago, Illinois","length":60000,"pageprops":{"wikibase_item":"Q1122595"}},
             {"pageid":11,"title":"Buckingham Fountain","coordinates":[{"lat":41.8757,"lon":-87.6189}],"description":"Fountain in Chicago","length":15000},
             {"pageid":12,"title":"Jones College Prep High School","coordinates":[{"lat":41.8737,"lon":-87.6275}],"description":"School in Chicago"},
             {"pageid":13,"title":"Untold","coordinates":[{"lat":41.87,"lon":-87.62}]}]}}""")
@@ -81,7 +81,6 @@ class FinderTest {
         assertEquals("osm:way/1", field.id)
         assertEquals(setOf("wiki:10", "voy:9/fieldmuseum"), field.also)
         assertEquals("natural history", field.details.single())
-        assertEquals("https://x/field.jpg", field.photo)
         assertEquals("Learn everything that dead things can teach us about the past. Home to Sue, the T-Rex, and more.", field.about)
         assertTrue(field.famous)
         val gate = found.spots.first { it.name == "Cloud Gate" }
@@ -107,11 +106,50 @@ class FinderTest {
         assertTrue(steps.last().spots.any { it.name == "Field Museum of Natural History" })
     }
 
+    @Test fun `an error inside a normal reply is not an empty answer`() {
+        answers["/wikipedia"] = ok("""{"error":{"code":"cirrussearch-too-busy-error","info":"Search is currently too busy."}}""")
+        assertEquals(mapOf(Source.WIKIPEDIA to "is busy"), find().problems)
+    }
+
     @Test fun `a busy map server is passed over for the next`() {
         val good = answers["/osm1"]!!
         answers["/osm1"] = ok("""{"elements":[],"remark":"runtime error: Query timed out"}"""); answers["/osm2"] = good
         assertEquals(emptyMap<Source, String>(), find().problems)
-        assertTrue(java.net.URLDecoder.decode(bodies["/osm2"]!!, "UTF-8").contains("(around:10000,41.88000,-87.63000)"))
+        assertTrue(java.net.URLDecoder.decode(bodies["/osm2"]!!, "UTF-8").contains("[bbox:41.79007,-87.75078,41.96993,-87.50922]"))
+    }
+
+    @Test fun `part of the map is better than none, and a busy server is asked again`() {
+        val good = answers["/osm1"]!!
+        val turns = java.util.concurrent.atomic.AtomicInteger()
+        answers["/osm1"] = { if (turns.getAndIncrement() in setOf(0, 2, 3)) MockResponse().setResponseCode(504) else good() }
+        answers["/osm2"] = code(504)
+        val steps = runBlocking { finder.find(trip, Keys(), today, zone, only = setOf(Source.OSM)).toList() }
+        assertEquals("each part shows as it comes", listOf(setOf(Source.OSM), setOf(Source.OSM), setOf(Source.OSM), emptySet()), steps.map { it.waiting })
+        assertTrue(steps[1].spots.any { it.name == "Field Museum" })
+        assertEquals("one part never came, so the whole is not finished", mapOf(Source.OSM to Finder.BUSY), steps.last().problems)
+        assertTrue(steps.last().spots.any { it.name == "Field Museum" })
+        asked.clear()
+        assertEquals(emptyMap<Source, String>(), runBlocking { finder.find(trip, Keys(), today, zone, only = setOf(Source.OSM)).last() }.problems)
+        assertEquals("only the missing part is asked for again", 1, asked.size)
+        assertEquals("nothing twice", steps.last().spots.size, steps.last().spots.map { it.id }.toSet().size)
+    }
+
+    @Test fun `a server that names its wait is given it, within reason`() = runBlocking {
+        val http = Http(retryDelays = listOf(1))
+        val turns = java.util.concurrent.atomic.AtomicInteger()
+        answers["/slow"] = { if (turns.getAndIncrement() == 0) MockResponse().setResponseCode(429).setHeader("Retry-After", "1") else MockResponse().setBody("{}") }
+        val start = System.nanoTime()
+        http.json(server.url("/slow"))
+        assertTrue(System.nanoTime() - start >= 1_000_000_000)
+        answers["/later"] = { turns.incrementAndGet(); MockResponse().setResponseCode(429).setHeader("Retry-After", "3600") }
+        turns.set(0)
+        assertThrows(HttpException::class.java) { runBlocking { http.json(server.url("/later")) } }
+        assertEquals("not worth waiting for", 1, turns.get())
+    }
+
+    @Test fun `logos are not photos`() {
+        assertEquals("https://x/a/960px-Tower_%28cropped%29.jpg?utm_source=x", Wikipedia.photo("https://x/a/960px-Tower_%28cropped%29.jpg?utm_source=x"))
+        assertNull(Wikipedia.photo("https://x/Field_Museum_logo.png?utm_source=x")); assertNull(Wikipedia.photo("https://x/300px-Flag.svg.png")); assertNull(Wikipedia.photo(null))
     }
 
     @Test fun `a Google key adds ratings and hours that are not kept`() {
@@ -170,11 +208,12 @@ class FinderTest {
 
     @Test fun `visited places are recognized`() = runBlocking {
         val spots = listOf(
-            Spot("a", "Corner Cafe", Kind.CAFE, Point(41.8800, -87.6300)), Spot("b", "Art Institute of Chicago", Kind.MUSEUM, Point(41.8796, -87.6237)), Spot("c", "Lincoln Park", Kind.PARK, Point(41.9210, -87.6340)),
+            Spot("a", "Corner Cafe", Kind.CAFE, Point(41.8800, -87.6300)), Spot("d", "Lecture Hall", Kind.THEATER, Point(41.87985, -87.6240), fame = 0.1), Spot("b", "Art Institute of Chicago", Kind.MUSEUM, Point(41.8796, -87.6237), fame = 0.35), Spot("c", "Lincoln Park", Kind.PARK, Point(41.9210, -87.6340)),
         )
         fun been(lat: Double, lon: Double, name: String? = null) = Been(Point(lat, lon), 1, 0, name = name)
         assertEquals("a", Finder.match(been(41.8801, -87.6301), spots)!!.id)
         assertEquals("b", Finder.match(been(41.8806, -87.6240, "The Art Institute of Chicago"), spots)!!.id)
+        assertEquals("a hall inside a museum is part of it", "b", Finder.match(been(41.8802, -87.6238), spots)!!.id)
         assertEquals("inside a large park", "c", Finder.match(been(41.9255, -87.6340), spots)!!.id)
         assertNull(Finder.match(been(41.9500, -87.7000), spots))
     }
@@ -186,6 +225,20 @@ class FinderTest {
         assertFalse(Merge.alike("Navy Pier", "Pier Park"))
     }
 
+    @Test fun `closed restaurants with old articles are dropped, and long names are shortened`() {
+        fun spot(name: String, kind: Kind, source: Source, item: String?) = Spot("$source$name", name, kind, Point(41.9, -87.6), item = item, sources = setOf(source))
+        val map = listOf(spot("Lincoln (Abraham) Park", Kind.PARK, Source.OSM, "Q1"), spot("Maxim's", Kind.RESTAURANT, Source.OSM, "Q2"), spot("Site of Fort Dearborn", Kind.MONUMENT, Source.OSM, "Q3"), spot("Field Museum", Kind.MUSEUM, Source.OSM, "Q4"))
+        val articles = listOf(spot("Lincoln Park", Kind.PARK, Source.WIKIPEDIA, "Q1"), spot("Maxim's", Kind.RESTAURANT, Source.WIKIPEDIA, "Q2"), spot("Fort Dearborn", Kind.HISTORIC, Source.WIKIPEDIA, "Q3"), spot("Field Museum of Natural History", Kind.MUSEUM, Source.WIKIPEDIA, "Q4"), spot("Sixteen", Kind.RESTAURANT, Source.WIKIPEDIA, "Q5"))
+        assertEquals(listOf("Lincoln Park", "Maxim's", "Site of Fort Dearborn", "Field Museum"), Merge.all(listOf(map, articles)).map { it.name })
+    }
+
+    @Test fun `map entries that are not outings are dropped`() {
+        assertNull(Sorting.ofTags(mapOf("name" to "Klipspringer", "tourism" to "attraction", "attraction" to "animal")))
+        assertNull(Sorting.ofTags(mapOf("name" to "Gage Park Branch Library", "amenity" to "library", "wikidata" to "Q1")))
+        assertEquals(Kind.LIBRARY, Sorting.ofTags(mapOf("name" to "Harold Washington Library Center", "amenity" to "library"))!!.kind)
+        assertEquals(setOf("boat tour"), Sorting.ofTags(mapOf("name" to "Odyssey", "tourism" to "attraction", "amenity" to "ferry_terminal"))!!.details)
+    }
+
     @Test fun `short descriptions are sorted`() {
         fun kind(s: String) = Sorting.of(s)?.let { it.kind to it.details.firstOrNull() }
         assertEquals(Kind.MUSEUM to "art", kind("Art museum in Chicago, Illinois"))
@@ -194,5 +247,20 @@ class FinderTest {
         assertEquals(Kind.MUSEUM to "history", kind("Former prison, now a history museum"))
         assertNull(kind("Private university in Chicago")); assertNull(kind("Demolished theater in Chicago")); assertNull(kind("American politician"))
         assertNull(kind("Metro station in Paris"))
+        // Taken from real descriptions that were once sorted wrongly.
+        assertEquals(Kind.WORSHIP to "church", kind("Roman Catholic church in Chicago, Illinois"))
+        assertEquals(Kind.HISTORIC to "archaeology", kind("Roman amphitheatre in Paris, France"))
+        assertEquals(Kind.THEATER to null, kind("Theater in Millennium Park, Chicago, Illinois, United States"))
+        assertEquals(Kind.RESTAURANT to null, kind("Restaurant included in the Millennium Park, Chicago"))
+        assertEquals(Kind.GALLERY to "arts center", kind("Arts center located across the Polish Triangle in Wicker Park, Chicago"))
+        assertEquals(Kind.ART to null, kind("Interactive work of public art in Chicago, USA"))
+        assertEquals(Kind.CINEMA to null, kind("Movie palace in Chicago, Illinois"))
+        assertEquals(Kind.LANDMARK to "stadium", kind("Baseball park in Chicago, Illinois"))
+        assertEquals(Kind.LANDMARK to null, kind("Former Carson, Pirie, Scott & Co. building in the Loop"))
+        for (s in listOf("1903 building fire in Chicago, Illinois", "Canceled building in Chicago, Illinois", "Theater in Chicago, Illinois (1857–1984)", "Street in Paris, France", "Chicago White Sox baseball park (1910–1990)", "Theatre of the Paris Opera from 1821 to 1873", "Former theatre in Paris, France", "French fashion house", "Opera house in Chicago destroyed in 1871 great fire", "Mixed use supertall tower awaiting construction in Chicago", "Lower house of the French Parliament", "Private music conservatory in Paris, France", "Fortress in Paris (1370 – 1789)")) assertNull(s, kind(s))
+        assertEquals(Kind.WORSHIP to "church", kind("Cathedral in Paris, France, built 1163–1345"))
+        assertEquals(Kind.WORSHIP to "church", kind("Church in Dresden, Germany, destroyed in 1945 and rebuilt"))
+        assertEquals(Kind.MUSEUM to null, kind("French museum and former home of several artists, including Renoir and Valadon"))
+        assertTrue(Sorting.ordinary("Office building in Chicago, Illinois")); assertFalse(Sorting.ordinary("Tower in Paris, France"))
     }
 }

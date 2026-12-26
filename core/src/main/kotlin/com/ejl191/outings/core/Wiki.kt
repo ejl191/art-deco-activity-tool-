@@ -1,46 +1,53 @@
 package com.ejl191.outings.core
 
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl
+import kotlin.math.ceil
 import kotlin.math.ln
+
+/** Wikimedia reports an overloaded search inside a reply that otherwise looks like a success, so that is checked for and tried again. */
+private suspend fun Http.wiki(url: HttpUrl): JsonElement {
+    var problem: String? = null
+    for (wait in listOf(0L) + retryDelays) {
+        delay(wait)
+        val answer = json(url)
+        problem = answer["error"]["code"].text() ?: return answer
+    }
+    throw HttpException(503, url.host, problem.orEmpty())
+}
 
 /** Wikipedia: what is written about, how much, and a picture. */
 class Wikipedia(private val http: Http, private val at: Endpoints) {
-    /** Articles about places to go near [center]. The service looks no further than 10 km. */
+    /** Articles about places to go within [km], starting with those that most others link to, which is a fair measure of fame. */
     suspend fun around(center: Point, km: Double): List<Spot> {
-        val pages = LinkedHashMap<String, MutableMap<String, JsonElement>>()
-        var more: Map<String, String> = emptyMap()
-        for (round in 0 until 8) {
-            val answer = http.json(
-                at.wikipedia.with(
-                    "action" to "query", "format" to "json", "formatversion" to "2", "generator" to "geosearch",
-                    "ggscoord" to "${Osm.coord(center.latitude)}|${Osm.coord(center.longitude)}", "ggsradius" to "${(km * 1000).toInt().coerceIn(500, 10_000)}", "ggslimit" to "400",
-                    "prop" to "coordinates|description|info|pageprops|pageimages", "colimit" to "max", "ppprop" to "wikibase_item", "piprop" to "thumbnail", "pithumbsize" to "800", "pilimit" to "max",
-                    *more.toList().toTypedArray(),
-                ),
-            )
-            // Each round fills in more about the same pages.
-            for (p in answer["query"]["pages"].list()) pages.getOrPut(p["pageid"].text() ?: continue) { mutableMapOf() }.putAll(p as JsonObject)
-            more = (answer["continue"] as? JsonObject)?.mapNotNull { (k, v) -> v.text()?.let { k to it } }?.toMap() ?: break
-        }
-        return pages.values.mapNotNull { spot(JsonObject(it)) }
+        val answer = http.wiki(
+            at.wikipedia.with(
+                "action" to "query", "format" to "json", "formatversion" to "2", "generator" to "search",
+                "gsrsearch" to "nearcoord:${ceil(km).toInt()}km,${Osm.coord(center.latitude)},${Osm.coord(center.longitude)}", "gsrsort" to "incoming_links_desc", "gsrlimit" to "500",
+                // Pictures come later, for the few that are shown. Asking for them here takes many more requests.
+                "prop" to "coordinates|description|info|pageprops", "colimit" to "max", "ppprop" to "wikibase_item",
+            ),
+        )
+        return answer["query"]["pages"].list().mapNotNull(::spot).filter { center.to(it.at) <= km }
     }
 
     private fun spot(p: JsonElement): Spot? {
         val title = p["title"].text() ?: return null
         val spot = p["coordinates"].list().firstOrNull() ?: return null
-        val found = Sorting.of(p["description"].text() ?: return null) ?: return null
+        val words = p["description"].text() ?: return null
+        val found = Sorting.of(words) ?: return null
         return Spot(
             id = "wiki:${p["pageid"].text()}", name = title.replace(Regex(""" \([^)]*\)$"""), "").substringBefore(", "), kind = found.kind, details = found.details,
-            at = Point(spot["lat"].num() ?: return null, spot["lon"].num() ?: return null), about = p["description"].text(),
-            fame = fame(p["length"].num() ?: 0.0), article = title, item = p["pageprops"]["wikibase_item"].text(), photo = p["thumbnail"]["source"].text(), sources = setOf(Source.WIKIPEDIA),
+            at = Point(spot["lat"].num() ?: return null, spot["lon"].num() ?: return null), about = words,
+            fame = fame(p["length"].num() ?: 0.0) * if (found.kind == Kind.LANDMARK && Sorting.ordinary(words)) 0.6 else 1.0, article = title, item = p["pageprops"]["wikibase_item"].text(), sources = setOf(Source.WIKIPEDIA),
         )
     }
 
     /** Opening sentences and pictures for up to 20 articles. */
     suspend fun describe(titles: List<String>): Map<String, Pair<String?, String?>> {
         if (titles.isEmpty()) return emptyMap()
-        val answer = http.json(
+        val answer = http.wiki(
             at.wikipedia.with(
                 "action" to "query", "format" to "json", "formatversion" to "2", "redirects" to "1", "prop" to "extracts|pageimages", "exintro" to "1", "explaintext" to "1", "exsentences" to "3", "exlimit" to "20",
                 "piprop" to "thumbnail", "pithumbsize" to "800", "pilimit" to "20", "titles" to titles.take(20).joinToString("|"),
@@ -48,13 +55,16 @@ class Wikipedia(private val http: Http, private val at: Endpoints) {
         )
         // Follow renames back to the title that was asked for.
         val renamed = (answer["query"]["normalized"].list() + answer["query"]["redirects"].list()).associate { it["from"].text() to it["to"].text() }
-        val found = answer["query"]["pages"].list().associate { p -> p["title"].text() to (tidy(p["extract"].text()) to p["thumbnail"]["source"].text()) }
+        val found = answer["query"]["pages"].list().associate { p -> p["title"].text() to (tidy(p["extract"].text()) to photo(p["thumbnail"]["source"].text())) }
         return titles.take(20).mapNotNull { t -> (found[t] ?: found[renamed[t]] ?: found[renamed[renamed[t]]])?.let { t to it } }.toMap()
     }
 
     companion object {
         /** Longer articles are, roughly, about better-known places. */
         internal fun fame(length: Double): Double = (0.3 + 0.7 * (ln(length.coerceAtLeast(1500.0)) - ln(1500.0)) / (ln(90_000.0) - ln(1500.0))).coerceIn(0.3, 1.0)
+
+        /** Logos, maps and coats of arms are drawings. Photos are nearly always JPEG. */
+        internal fun photo(url: String?): String? = url?.takeIf { Regex("""\.(jpe?g|webp)$""", RegexOption.IGNORE_CASE).containsMatchIn(it.substringBefore('?')) }
 
         /** Drops the empty brackets left where pronunciations and translations were. */
         internal fun tidy(s: String?): String? = s?.replace(Regex("""\s*\((?:[\s,;:]|or|pronounced)*\)"""), "")?.replace(Regex("""\s+"""), " ")?.trim()?.ifEmpty { null }
@@ -64,7 +74,7 @@ class Wikipedia(private val http: Http, private val at: Endpoints) {
 /** Wikivoyage: a free travel guide whose listings say why a place is worth seeing, with hours. */
 class Wikivoyage(private val http: Http, private val at: Endpoints) {
     suspend fun around(center: Point, km: Double): List<Spot> {
-        val answer = http.json(
+        val answer = http.wiki(
             at.wikivoyage.with(
                 "action" to "query", "format" to "json", "formatversion" to "2", "generator" to "geosearch", "ggscoord" to "${Osm.coord(center.latitude)}|${Osm.coord(center.longitude)}",
                 "ggsradius" to "10000", "ggslimit" to "12", "prop" to "revisions", "rvprop" to "content", "rvslots" to "main",
@@ -135,10 +145,11 @@ class Wikivoyage(private val http: Http, private val at: Endpoints) {
 class Atlas(private val http: Http, private val at: Endpoints) {
     suspend fun around(center: Point, km: Double): List<Spot> {
         val query = """
-            SELECT ?item ?itemLabel ?itemDescription ?atlas ?where ?article ?photo WHERE {
+            SELECT ?item ?itemLabel ?itemDescription ?atlas ?where ?article WHERE {
               SERVICE wikibase:around { ?item wdt:P625 ?where . bd:serviceParam wikibase:center "Point(${Osm.coord(center.longitude)} ${Osm.coord(center.latitude)})"^^geo:wktLiteral ; wikibase:radius "$km" . }
               ?item wdt:P7772 ?atlas .
-              OPTIONAL { ?item wdt:P18 ?photo }
+              FILTER NOT EXISTS { ?item wdt:P576 ?gone }
+              FILTER NOT EXISTS { ?item wdt:P3999 ?shut }
               OPTIONAL { ?article schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
               SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul" }
             } LIMIT 400
@@ -150,7 +161,7 @@ class Atlas(private val http: Http, private val at: Endpoints) {
             val where = Regex("""Point\((\S+) (\S+)\)""").find(value("where").orEmpty()) ?: return@mapNotNull null
             val about = value("itemDescription")
             // Atlas Obscura chose these, so ones that fit no other kind are curiosities rather than dropped.
-            val found = about?.let(Sorting::of) ?: Sorting.of(name) ?: Sorting.Found(Kind.CURIOSITY)
+            val found = about?.let(Sorting::of) ?: Sorting.of(name).takeUnless { about != null && Sorting.over(about) } ?: Sorting.Found(Kind.CURIOSITY)
             Spot(
                 id = "wd:$item", name = name, kind = found.kind, details = found.details + "offbeat", at = Point(where.groupValues[2].toDouble(), where.groupValues[1].toDouble()), about = about?.replaceFirstChar(Char::uppercase),
                 fame = 0.4, article = value("article")?.substringAfter("/wiki/")?.let { java.net.URLDecoder.decode(it, "UTF-8").replace('_', ' ') }, item = item, atlas = value("atlas"), sources = setOf(Source.ATLAS),

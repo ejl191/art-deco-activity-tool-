@@ -47,7 +47,7 @@ Travel times are estimates from the distance, not real routes. Where nobody has 
 | Data | Source | Key |
 | --- | --- | --- |
 | Places and opening hours | OpenStreetMap | None |
-| Descriptions and photos | Wikipedia, Wikivoyage | None |
+| Descriptions, photos, how well known a place is | Wikipedia, Wikivoyage | None |
 | Which places Atlas Obscura covers | Wikidata | None |
 | Towns and weather | Open-Meteo | None |
 | Ratings, prices, fuller hours | Google Places | [Your own](docs/KEYS.md#google-places), optional |
@@ -55,7 +55,7 @@ Travel times are estimates from the distance, not real routes. Where nobody has 
 
 Atlas Obscura has no feed for apps. Wikidata records about 12,000 of the places it covers, so the app marks those and links to the Atlas Obscura page. It does not copy Atlas Obscura's text or photos.
 
-Volunteers keep the OpenStreetMap data, so check hours before a long journey.
+Volunteers keep the OpenStreetMap data, so check hours before a long journey. The free services are shared and sometimes busy. The app then shows what it has and asks again by itself twice, 20 seconds apart.
 
 ## Privacy
 

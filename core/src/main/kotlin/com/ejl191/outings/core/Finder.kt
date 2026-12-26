@@ -21,8 +21,8 @@ data class Keys(val google: String? = null, val ticketmaster: String? = null)
 data class Found(val spots: List<Spot> = emptyList(), val waiting: Set<Source> = emptySet(), val problems: Map<Source, String> = emptyMap(), val time: Long = 0)
 
 /** Asks every source about an area and puts the answers together. One that fails is named, and the rest still count. */
-class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) {
-    val osm = Osm(http, at)
+class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null, rest: Long = 10_000) {
+    val osm = Osm(http, at, rest)
     val wikipedia = Wikipedia(http, at)
     val wikivoyage = Wikivoyage(http, at)
     val atlas = Atlas(http, at)
@@ -35,8 +35,9 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) 
         val center = trip.area.at
         val km = trip.reach
         val days = trip.days(today)
-        val jobs = buildMap<Source, suspend () -> List<Spot>> {
-            put(Source.OSM) { osm.around(center, km) }
+        // Each may pass on part of its answer before the whole.
+        val jobs = buildMap<Source, suspend (suspend (List<Spot>) -> Unit) -> List<Spot>> {
+            put(Source.OSM) { so -> osm.around(center, km, so) }
             put(Source.WIKIPEDIA) { wikipedia.around(center, km) }
             put(Source.WIKIVOYAGE) { wikivoyage.around(center, km) }
             put(Source.ATLAS) { atlas.around(center, km) }
@@ -47,10 +48,11 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) 
         val answers = mutableMapOf<Source, List<Spot>>()
         val problems = mutableMapOf<Source, String>()
         val waiting = jobs.keys.toMutableSet()
+        fun now() = Found(Merge.all(Source.entries.mapNotNull { answers[it] }), waiting.toSet(), problems.toMap(), System.currentTimeMillis() / 1000)
         send(Found(waiting = waiting.toSet()))
         for ((source, job) in jobs) launch {
             val result = try {
-                Result.success(job())
+                Result.success(job { part -> lock.withLock { answers[source] = part; send(now()) } })
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
@@ -59,7 +61,7 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) 
             lock.withLock {
                 result.onSuccess { answers[source] = it }.onFailure { problems[source] = explain(source, it) }
                 waiting -= source
-                send(Found(Merge.all(Source.entries.mapNotNull { answers[it] }), waiting.toSet(), problems.toMap(), System.currentTimeMillis() / 1000))
+                send(now())
             }
         }
     }
@@ -102,8 +104,11 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) 
     }
 
     companion object {
+        /** The one problem that is likely to be gone in a minute. */
+        const val BUSY = "is busy"
+
         /** Large places are mapped by their middle, which can be a walk from where someone stood. */
-        private val roomy = mapOf(Kind.PARK to 0.8, Kind.GARDEN to 0.8, Kind.ZOO to 1.2, Kind.THEME_PARK to 1.5, Kind.NATURE to 5.0, Kind.BEACH to 1.5, Kind.HISTORIC to 0.3)
+        private val roomy = mapOf(Kind.PARK to 0.8, Kind.GARDEN to 0.8, Kind.ZOO to 1.2, Kind.THEME_PARK to 1.5, Kind.NATURE to 5.0, Kind.BEACH to 1.5, Kind.HISTORIC to 0.3, Kind.MUSEUM to 0.12)
 
         internal fun match(b: Been, near: List<Spot>): Spot? {
             b.name?.let { name -> near.filter { Merge.alike(it.name, name) && it.at.to(b.at) < maxOf(0.5, roomy[it.kind] ?: 0.0) }.minByOrNull { it.at.to(b.at) }?.let { return it } }
@@ -112,7 +117,8 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) 
                 val room = roomy[s.kind]
                 return if (room != null && km <= room) minOf(km, 0.05 + km * 0.04) else km
             }
-            return near.minByOrNull(::gap)?.takeIf { gap(it) <= 0.08 }
+            // Between a museum and the cafe inside it, the museum is the likelier reason to go.
+            return near.filter { gap(it) <= 0.08 }.minByOrNull { gap(it) - 0.12 * it.fame }
         }
 
         internal fun explain(source: Source, e: Throwable): String {
@@ -120,7 +126,7 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) 
             return when {
                 e is HttpException && e.code in setOf(400, 401, 403) && source in setOf(Source.GOOGLE, Source.TICKETMASTER) -> "did not accept the key" + (said?.let { ": ${it.take(200)}" } ?: "")
                 e is HttpException && e.code == 429 && source in setOf(Source.GOOGLE, Source.TICKETMASTER) -> "has reached a limit set for your key"
-                e is HttpException && e.code in setOf(429, 502, 503, 504) -> "is busy"
+                e is HttpException && e.code in setOf(429, 502, 503, 504) -> BUSY
                 e is HttpException -> "answered with an error (${e.code})"
                 source == Source.GOOGLE && e.message?.contains("free searches") == true -> "was skipped, because ${e.message}"
                 else -> "could not be reached"
@@ -144,14 +150,15 @@ object Merge {
             out[i].item?.let { byItem[it] = i }
             out[i].article?.let { byArticle[it] = i }
         }
-        return out
+        // Articles about restaurants outlive the restaurants, so another source has to know of one too.
+        return out.filterNot { it.kind.group == Group.EAT && it.sources == setOf(Source.WIKIPEDIA) }
     }
 
     private fun same(a: Spot, b: Spot): Boolean {
         if (a.showing != null || b.showing != null) return false
-        // Two different items are two different places, however alike their names.
-        if (a.item != null && b.item != null) return false
         val km = a.at.to(b.at)
+        // Two different items are two different places, however alike their names, unless one is the other's building.
+        if (a.item != null && b.item != null) return km < 0.2 && plain(a.name).removeSuffix("building") == plain(b.name).removeSuffix("building")
         val akin = a.kind.group == b.kind.group || setOf(a.kind.group, b.kind.group) == setOf(Group.SEE, Group.DO)
         return akin && (km < 0.5 && plain(a.name) == plain(b.name) || km < 0.2 && alike(a.name, b.name))
     }
@@ -175,10 +182,17 @@ object Merge {
     private val telling = setOf("zoo", "park", "garden", "gardens", "museum", "cafe", "store", "shop", "church", "chapel", "library", "theater", "theatre", "conservatory", "beach", "bridge", "tower", "fountain", "aquarium", "gallery", "hall", "north", "south", "east", "west", "restaurant", "bar", "station")
     private val vague = setOf(Kind.LANDMARK, Kind.CURIOSITY, Kind.HISTORIC)
 
+    /** "Lincoln Park" for "Lincoln (Abraham) Park". What stands at the "site of" something is not the thing itself. */
+    private fun shortens(short: String, long: String): Boolean {
+        val (x, y) = words(short) to words(long)
+        return x.size >= 2 && y.size > x.size && y.containsAll(x) && "site" !in y
+    }
+
     private fun join(a: Spot, b: Spot): Spot {
         val kind = if (a.kind in vague && b.kind !in vague) b.kind else a.kind
         val hours = when { b.googleHours -> b.hours; a.googleHours -> a.hours; else -> a.hours?.takeIf { Hours.parse(it) != null } ?: b.hours ?: a.hours }
         return a.copy(
+            name = if (Source.WIKIPEDIA in b.sources && shortens(b.name, a.name)) b.name else a.name,
             kind = kind,
             // Only details that suit the kind that was kept.
             details = if (a.kind == b.kind) a.details + b.details else (if (kind == a.kind) a.details else b.details) + (a.details + b.details).filter { it == "offbeat" || it == "art deco" || it == "free" },

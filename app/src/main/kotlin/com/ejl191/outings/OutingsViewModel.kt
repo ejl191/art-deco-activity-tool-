@@ -131,20 +131,31 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
             val fresh = !again && kept != null && kept.problems.isEmpty() && kept.spots.isNotEmpty() && System.currentTimeMillis() / 1000 - kept.time < FRESH
             if (kept != null) found.value = kept
             // Kept places are good for a few days. Google's cannot be kept and events change, so those are asked for each time the app opens.
-            val only = if (fresh) setOf(Source.GOOGLE, Source.TICKETMASTER) else null
-            val known = kept?.spots.orEmpty()
-            val key = "${trip.id} ${trip.area.at} ${trip.reach}"
-            val spend: suspend (Int) -> Boolean = { n -> withContext(io) { keyring.spend(n) } }
-            outings.finder.find(trip, if (paidFor == key && !again) keys.value.copy(google = null) else keys.value, now(trip).toLocalDate(), zone(trip), only, spend).collect { f ->
-                if (fresh && f.waiting.isEmpty() && f.time == 0L) return@collect // Nothing to ask for.
-                // Until everything has answered, what was kept fills the gaps.
-                val old = if (fresh || f.waiting.isNotEmpty() || f.problems.isNotEmpty()) known else emptyList()
-                val spots = withContext(Dispatchers.Default) { if (old.isEmpty()) f.spots else Merge.all(listOf(old, f.spots)) }
-                found.value = f.copy(spots = spots, time = if (fresh) kept!!.time else f.time)
-                if (f.waiting.isEmpty()) {
-                    if (keys.value.google != null && Source.GOOGLE !in f.problems) paidFor = key
-                    if (!fresh && spots.isNotEmpty()) withContext(io) { journal.putFound(trip, found.value) }
-                }
+            ask(trip, if (fresh) setOf(Source.GOOGLE, Source.TICKETMASTER) else null, kept, again)
+            // The free services have busy moments, so those get another chance while the person looks at the rest.
+            repeat(2) {
+                val busy = found.value.problems.filter { (k, v) -> v == Finder.BUSY && k != Source.GOOGLE }.keys
+                if (busy.isEmpty()) return@launch
+                delay(ASK_AGAIN)
+                ask(trip, busy, found.value, again = false)
+            }
+        }
+    }
+
+    /** Asks [only] some sources, or all of them, and adds what they say to what is [known]. */
+    private suspend fun ask(trip: Trip, only: Set<Source>?, known: Found?, again: Boolean) {
+        val key = "${trip.id} ${trip.area.at} ${trip.reach}"
+        val spend: suspend (Int) -> Boolean = { n -> withContext(io) { keyring.spend(n) } }
+        val others = if (only == null) emptyMap() else known?.problems.orEmpty().filterKeys { it !in only }
+        outings.finder.find(trip, if (paidFor == key && !again) keys.value.copy(google = null) else keys.value, now(trip).toLocalDate(), zone(trip), only, spend).collect { f ->
+            if (f.waiting.isEmpty() && f.time == 0L) return@collect // Nothing to ask for.
+            // Until everything has answered, what was known fills the gaps.
+            val old = if (only != null || f.waiting.isNotEmpty() || f.problems.isNotEmpty()) known?.spots.orEmpty() else emptyList()
+            val spots = withContext(Dispatchers.Default) { if (old.isEmpty()) f.spots else Merge.all(listOf(old, f.spots)) }
+            found.value = Found(spots, f.waiting, others + f.problems, if (only == null || known == null) f.time else known.time)
+            if (f.waiting.isEmpty()) {
+                if (keys.value.google != null && Source.GOOGLE !in f.problems) paidFor = key
+                if (spots.isNotEmpty()) withContext(io) { journal.putFound(trip, found.value) }
             }
         }
     }
@@ -194,7 +205,13 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
 
     override fun show(groups: Set<Group>) { shown = null; this.groups.value = groups }
 
+    private var answeredAt: Long? = null
+
     override fun answer(spot: Spot, verdict: Verdict) {
+        // The second half of a double tap would land on the next card, which nobody has read yet.
+        val tapped = System.nanoTime()
+        if (answeredAt?.let { tapped - it < DOUBLE_TAP } == true) return
+        answeredAt = tapped
         val t = current.value?.id.orEmpty()
         val a = Answer(spot, verdict, t, System.currentTimeMillis())
         shown = null
@@ -405,5 +422,7 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
         const val MOST_VISITS = 300
         /** Kept places are asked for again after three days. */
         const val FRESH = 3 * 86_400L
+        const val ASK_AGAIN = 20_000L
+        const val DOUBLE_TAP = 350_000_000L
     }
 }

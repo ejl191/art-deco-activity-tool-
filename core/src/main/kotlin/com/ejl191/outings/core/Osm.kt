@@ -1,11 +1,13 @@
 package com.ejl191.outings.core
 
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
 import java.util.Locale
+import kotlin.math.cos
 
 /** Decides what a place is from its tags, or from a few words about it. */
 internal object Sorting {
@@ -41,6 +43,8 @@ internal object Sorting {
         // Something shut for good can stay on the map for years.
         if (t.keys.any { it.startsWith("disused:") || it.startsWith("abandoned:") || it == "demolished" } && tourism == null) return null
         if (t["access"] in setOf("private", "no")) return null
+        // Zoos are mapped down to each animal, and big cities down to each branch library.
+        if (t["attraction"] == "animal" || amenity == "library" && "branch" in name.lowercase()) return null
         return when {
             tourism == "museum" && historic == "ship" || historic == "ship" -> Found(Kind.HISTORIC, "ship")
             tourism == "museum" -> Found(Kind.MUSEUM, t["museum"]?.replace('_', ' ')?.takeIf { it in subjects.map { s -> s.first } } ?: subject(name + " " + t["subject"].orEmpty()), deco)
@@ -53,7 +57,8 @@ internal object Sorting {
             t["man_made"] == "observatory" || t["man_made"] == "telescope" && known -> Found(Kind.CURIOSITY, "observatory")
             amenity == "planetarium" -> Found(Kind.MUSEUM, "planetarium")
             historic == "castle" || historic == "palace" -> Found(Kind.HISTORIC, "castle")
-            historic == "fort" || historic == "city_gate" || historic == "citywalls" -> Found(Kind.HISTORIC, "fort")
+            historic == "fort" -> Found(Kind.HISTORIC, "fort")
+            historic == "city_gate" || historic == "citywalls" -> Found(Kind.HISTORIC, "city gate")
             historic == "ruins" -> Found(Kind.HISTORIC, "ruins")
             historic == "archaeological_site" -> Found(Kind.HISTORIC, "archaeology")
             historic == "manor" || historic == "house" -> Found(Kind.HISTORIC, "house", deco)
@@ -97,6 +102,7 @@ internal object Sorting {
             t["shop"] == "books" -> Found(Kind.SHOP, "bookshop")
             t["shop"] == "antiques" -> Found(Kind.SHOP, "antiques")
             t["shop"] == "music" -> Found(Kind.SHOP, "records")
+            tourism == "attraction" && amenity == "ferry_terminal" -> Found(Kind.LANDMARK, "boat tour")
             tourism == "attraction" -> of(name) ?: Found(Kind.LANDMARK, deco)
             historic != null && known -> Found(Kind.HISTORIC, deco)
             deco != null -> Found(Kind.LANDMARK, deco)
@@ -108,11 +114,12 @@ internal object Sorting {
 
     private val phrases: List<Pair<Regex, (String) -> Found>> = listOf<Pair<String, (String) -> Found>>(
         // Gone, or never a place at all.
-        "demolished|defunct|destroyed|proposed|unbuilt|murder|attack|shooting|fictional" to { _ -> throw NoSuchElementException() },
+        "demolished|defunct|destroyed|proposed|unbuilt|cancel+ed|planned|murder|attack|shooting|fictional|fire|riots?|battle|bombing|disaster|crash|massacre|robbery|assassination|exhibition of|insurrection|storming|organi[sz]ation of|council of|diocese|archdiocese|predecessor|objects|(?:fashion|upper|lower|guest|publishing|auction) house|music conservatory" to { _ -> throw NoSuchElementException() },
         "museum" to { s -> Found(Kind.MUSEUM, subject(s)) },
         // Real, but not somewhere to visit, whatever else the words suggest.
         "school|university|college|company|hospital|railway station|metro station|train station|bus|airport|neighbou?rhood|district|suburb|census|community area|street in|road in|highway|constituency|hotel|embassy|newspaper|radio|television|team|club|organi[sz]ation|building project|shopping (?:mall|center|centre)" to { _ -> throw NoSuchElementException() },
-        "art gallery|gallery" to { _ -> Found(Kind.GALLERY) },
+        "movie palace|cinema" to { _ -> Found(Kind.CINEMA) }, "baseball park|ballpark|stadium|arena|velodrome" to { _ -> Found(Kind.LANDMARK, "stadium") },
+        "art gallery|gallery" to { _ -> Found(Kind.GALLERY) }, "arts? (?:center|centre)|cultural (?:center|centre)" to { _ -> Found(Kind.GALLERY, "arts center") },
         "aquarium" to { _ -> Found(Kind.ZOO, "aquarium") }, "zoo|safari park|wildlife park" to { _ -> Found(Kind.ZOO, "zoo") },
         "amusement park|theme park" to { _ -> Found(Kind.THEME_PARK) }, "water park" to { _ -> Found(Kind.THEME_PARK, "water park") },
         "botanical|arboretum|gardens?|conservatory" to { _ -> Found(Kind.GARDEN) },
@@ -120,31 +127,66 @@ internal object Sorting {
         "nature reserve|nature preserve|protected area|wildlife refuge|state park|canyon|gorge" to { _ -> Found(Kind.NATURE, "nature reserve") },
         "mountain|hill|peak|volcano" to { _ -> Found(Kind.NATURE, "peak") }, "beach" to { _ -> Found(Kind.BEACH) },
         "park" to { _ -> Found(Kind.PARK) }, "castle|palace|château" to { _ -> Found(Kind.HISTORIC, "castle") }, "fort|fortress|city walls?" to { _ -> Found(Kind.HISTORIC, "fort") },
-        "ruins?|ruined" to { _ -> Found(Kind.HISTORIC, "ruins") }, "archaeological|roman|prehistoric" to { _ -> Found(Kind.HISTORIC, "archaeology") },
+        "ruins?|ruined" to { _ -> Found(Kind.HISTORIC, "ruins") }, "archaeological|roman(?! catholic)|prehistoric" to { _ -> Found(Kind.HISTORIC, "archaeology") },
         "lighthouse" to { _ -> Found(Kind.LANDMARK, "lighthouse") }, "ship|submarine" to { _ -> Found(Kind.HISTORIC, "ship") },
         "cemetery|graveyard|catacombs?|mausoleum" to { _ -> Found(Kind.HISTORIC, "cemetery") },
         "church|cathedral|basilica|chapel|abbey|monastery" to { _ -> Found(Kind.WORSHIP, "church") }, "mosque" to { _ -> Found(Kind.WORSHIP, "mosque") }, "synagogue" to { _ -> Found(Kind.WORSHIP, "synagogue") },
         "temple|shrine|pagoda" to { _ -> Found(Kind.WORSHIP, "temple") },
-        "sculpture|statue" to { _ -> Found(Kind.ART, "statue") }, "mural" to { _ -> Found(Kind.ART, "mural") }, "artwork|installation" to { _ -> Found(Kind.ART) },
+        "sculpture|statue" to { _ -> Found(Kind.ART, "statue") }, "mural" to { _ -> Found(Kind.ART, "mural") }, "artwork|public art|installation" to { _ -> Found(Kind.ART) },
         "monument|memorial|obelisk|triumphal arch" to { _ -> Found(Kind.MONUMENT) },
-        "theat(?:er|re)|opera house|concert hall|performing arts" to { _ -> Found(Kind.THEATER) }, "movie palace|cinema" to { _ -> Found(Kind.CINEMA) },
+        "theat(?:er|re)|opera house|concert hall|performing arts" to { _ -> Found(Kind.THEATER) },
         "market" to { _ -> Found(Kind.MARKET) }, "library" to { _ -> Found(Kind.LIBRARY) }, "observatory" to { _ -> Found(Kind.CURIOSITY, "observatory") }, "bookstore|bookshop" to { _ -> Found(Kind.SHOP, "bookshop") },
         "restaurant|diner|steakhouse" to { _ -> Found(Kind.RESTAURANT) }, "bar|pub|tavern|saloon" to { _ -> Found(Kind.BAR) }, "brewery" to { _ -> Found(Kind.BREWERY, "brewery") },
         "historic house|mansion|manor|house" to { _ -> Found(Kind.HISTORIC, "house") }, "bridge" to { _ -> Found(Kind.LANDMARK, "bridge") }, "square|plaza" to { _ -> Found(Kind.LANDMARK, "square") },
         "skyscraper|tower" to { _ -> Found(Kind.LANDMARK, "tower") }, "landmark|historic|tourist attraction|building|fountain|pier" to { _ -> Found(Kind.LANDMARK) },
     ).map { Regex("""\b(?:${it.first})\b""", RegexOption.IGNORE_CASE) to it.second }
 
+    /** "(1857–1984)", "from 1821 to 1873", "destroyed in 1871" or "former theater". A former bank building may still stand, but a former theater has no shows. */
+    private val closed = Regex("""\(\s*\d{4}\s*[–-]\s*\d{4}\s*\)|\bfrom \d{4} to \d{4}\b|\bformer (?:\w+ ){0,2}(?:theat(?:er|re)|cinema|stadium|arena|museum|restaurant|nightclub|zoo|park|market)\b|\b(?:demolished|defunct|destroyed|unbuilt|(?:awaiting|under) construction)\b""", RegexOption.IGNORE_CASE)
+    private val place = Regex(""" (?:in|at|within|near|on|included in|inside|located) """, RegexOption.IGNORE_CASE)
+    private fun read(text: String): Found? = phrases.firstOrNull { it.first.containsMatchIn(text) }?.second?.invoke(text)
+
+    /** Whether the words say that it has ended or was never built. */
+    fun over(text: String) = closed.containsMatchIn(text) || phrases.first().first.containsMatchIn(text)
+
+    /** Offices and flats, which can have long articles without being much to look at. */
+    fun ordinary(text: String): Boolean = Regex("""\b(?:skyscraper|office|commercial|residential|apartment|condominium|high-rise|tower block|building|stadium|arena|ballpark|baseball park)s?\b""", RegexOption.IGNORE_CASE).containsMatchIn(text.split(place, 2).first())
+
     /** Reads a short description such as "Art museum in Chicago, Illinois". Null when it is not somewhere to go. */
     fun of(text: String): Found? = try {
-        phrases.firstOrNull { it.first.containsMatchIn(text) }?.second?.invoke(text)
+        if (closed.containsMatchIn(text) && !Regex("""\b(?:now|today|rebuilt|restored|reconstructed)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) throw NoSuchElementException()
+        // "Theater in Millennium Park" is a theater, so what comes before the "in" is read first.
+        val head = text.split(place, 2).first()
+        read(head) ?: read(text)
     } catch (_: NoSuchElementException) {
         null
     }?.let { f -> if ("deco" in text.lowercase()) Found(f.kind, *(f.details + "art deco").toTypedArray()) else f }
 }
 
-/** OpenStreetMap, through its Overpass search service. Volunteers run several copies, so a busy one is passed over for the next. */
-class Osm(private val http: Http, private val at: Endpoints) {
-    suspend fun around(center: Point, km: Double): List<Spot> = search(query(center, km))
+/** OpenStreetMap, through its Overpass search service. Volunteers run it, so a busy server is passed over for the next, and asked again later. */
+class Osm(private val http: Http, private val at: Endpoints, /** Busy servers say to come back in ten seconds. */ private val rest: Long = 10_000) {
+    private val answered: MutableMap<String, List<Spot>> = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, List<Spot>>() {
+        override fun removeEldestEntry(eldest: Map.Entry<String, List<Spot>>) = size > 6
+    })
+
+    /** Asks in three light parts, because one large search is often turned away. [so] is given what has been found after each. */
+    suspend fun around(center: Point, km: Double, so: suspend (List<Spot>) -> Unit = {}): List<Spot> {
+        val found = mutableListOf<Spot>()
+        var problem: IOException? = null
+        for (query in queries(center, km)) {
+            try {
+                // Parts that were answered are not asked for again when the whole is tried once more.
+                val part = answered[query] ?: search(query).also { answered[query] = it }
+                found += part.filter { center.to(it.at) <= km }
+                so(found.distinctBy { it.id })
+            } catch (e: IOException) {
+                problem = e
+            }
+        }
+        // What was found has been passed on already, so it still counts.
+        problem?.let { throw it }
+        return found.distinctBy { it.id }
+    }
 
     /** The mapped place at each of these points, for telling what somebody visited. */
     suspend fun identify(points: List<Point>): List<Spot> {
@@ -158,16 +200,21 @@ class Osm(private val http: Http, private val at: Endpoints) {
 
     private suspend fun search(query: String): List<Spot> {
         var problem: IOException? = null
-        for (server in at.overpass) {
-            try {
-                val answer = http.form(server, "data" to query)
-                // Running out of time comes back as a success with a remark and too few results.
-                val remark = answer["remark"].text()
-                if (remark != null && answer["elements"].list().isEmpty()) throw IOException("${server.host}: $remark")
-                return parse(answer)
-            } catch (e: IOException) {
-                problem = e
+        for (turn in 0..1) {
+            for (server in at.overpass) {
+                try {
+                    val answer = http.form(server, "data" to query)
+                    // Running out of time comes back as a success with a remark and too few results.
+                    val remark = answer["remark"].text()
+                    if (remark != null && answer["elements"].list().isEmpty()) throw IOException("${server.host}: $remark")
+                    return parse(answer)
+                } catch (e: IOException) {
+                    // Being busy is worth waiting out. Being offline is not.
+                    if (problem == null || e is HttpException) problem = e
+                }
             }
+            if ((problem as? HttpException)?.code !in setOf(429, 504)) break
+            if (turn == 0) delay(rest)
         }
         throw problem ?: IOException("No OpenStreetMap server is set")
     }
@@ -175,26 +222,32 @@ class Osm(private val http: Http, private val at: Endpoints) {
     companion object {
         internal fun coord(v: Double) = String.format(Locale.US, "%.5f", v)
 
-        internal fun query(p: Point, km: Double): String {
-            val c = "${coord(p.latitude)},${coord(p.longitude)}"
-            val r = (km * 1000).toInt()
-            // Food is everywhere, so it is searched close by, and only where hours are listed.
-            val food = minOf(r, 5000)
+        /** Searches for sights, then food, then outdoors and the rest. */
+        internal fun queries(p: Point, km: Double): List<String> {
+            // A box is far less work for these servers than a circle, and the corners are easily dropped afterwards.
+            fun box(reach: Double): String {
+                val up = reach / 111.2
+                val across = up / cos(Math.toRadians(p.latitude)).coerceAtLeast(0.05)
+                return listOf(p.latitude - up, p.longitude - across, p.latitude + up, p.longitude + across).joinToString(",", transform = ::coord)
+            }
             // Over a wide area, keep only smaller things that someone has written about.
             val known = if (km > 6) """["wikidata"]""" else ""
-            fun f(tags: String, reach: Int = r) = "nwr$tags[\"name\"](around:$reach,$c);"
-            val sights = listOf(
-                f("""["tourism"~"^(museum|gallery|zoo|aquarium|theme_park|attraction|viewpoint)$"]"""), f("""["tourism"="artwork"]["wikidata"]"""),
-                f("""["historic"~"^(castle|palace|fort|ruins|archaeological_site|monument|ship|city_gate|manor)$"]$known"""), f("""["historic"="memorial"]["wikidata"]"""),
-                f("""["leisure"~"^(park|garden|nature_reserve)$"]$known"""), f("""["leisure"~"^(water_park|bowling_alley|miniature_golf|escape_game|amusement_arcade|ice_rink|sauna)$"]"""),
-                f("""["natural"~"^(beach|cave_entrance|hot_spring|arch|geyser)$"]"""), f("""["natural"="peak"]["wikidata"]"""), f("""["waterway"="waterfall"]"""), f("""["man_made"~"^(lighthouse|observatory)$"]"""),
-                f("""["amenity"~"^(theatre|cinema|arts_centre|marketplace|planetarium|public_bath)$"]"""), f("""["amenity"~"^(place_of_worship|library)$"]["wikidata"]"""),
-                f("""["building:architecture"="art_deco"]"""), f("""["shop"~"^(books|antiques|music|chocolate)$"]["opening_hours"]""", food),
-            ).joinToString("")
-            val eats = listOf(
-                f("""["amenity"~"^(restaurant|cafe|bar|pub|ice_cream|biergarten)$"]["opening_hours"]""", food), f("""["craft"~"^(brewery|winery|distillery)$"]"""), f("""["shop"~"^(bakery|pastry)$"]["opening_hours"]""", minOf(food, 3000)),
-            ).joinToString("")
-            return "[out:json][timeout:35];($sights);out center 2500;($eats);out center 900;"
+            // Busy servers first admit searches that ask for little time and memory.
+            fun ask(reach: Double, limit: Int, vararg tags: String) = "[out:json][timeout:25][maxsize:67108864][bbox:${box(reach)}];(" + tags.joinToString("") { "nwr$it[\"name\"];" } + ");out center $limit;"
+            return listOf(
+                ask(
+                    km, 1500, """["tourism"~"^(museum|gallery|zoo|aquarium|theme_park|attraction|viewpoint)$"]""", """["tourism"="artwork"]["wikidata"]""",
+                    """["historic"~"^(castle|palace|fort|ruins|archaeological_site|monument|ship|city_gate|manor)$"]$known""", """["historic"="memorial"]["wikidata"]""",
+                    """["building:architecture"="art_deco"]""", """["amenity"~"^(theatre|cinema|arts_centre|marketplace|planetarium|public_bath)$"]""",
+                ),
+                // Food is everywhere, so it is searched close by, and only where hours are listed.
+                ask(minOf(km, 4.0), 900, """["amenity"~"^(restaurant|cafe|bar|pub|ice_cream|biergarten)$"]["opening_hours"]""", """["shop"~"^(bakery|pastry|books|antiques|music|chocolate)$"]["opening_hours"]"""),
+                ask(
+                    km, 1200, """["leisure"~"^(park|garden|nature_reserve)$"]$known""", """["leisure"~"^(water_park|bowling_alley|miniature_golf|escape_game|amusement_arcade|ice_rink|sauna)$"]""",
+                    """["natural"~"^(beach|cave_entrance|hot_spring|arch|geyser)$"]""", """["natural"="peak"]["wikidata"]""", """["waterway"="waterfall"]""", """["man_made"~"^(lighthouse|observatory)$"]""",
+                    """["amenity"~"^(place_of_worship|library)$"]["wikidata"]""", """["craft"~"^(brewery|winery|distillery)$"]""",
+                ),
+            )
         }
 
         internal fun parse(answer: JsonElement): List<Spot> = answer["elements"].list().mapNotNull { e ->
@@ -218,7 +271,7 @@ class Osm(private val http: Http, private val at: Endpoints) {
 
 /** Where each service lives. Tests point these at a local server. */
 class Endpoints(
-    val overpass: List<HttpUrl> = listOf("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://overpass.private.coffee/api/interpreter").map(::url),
+    val overpass: List<HttpUrl> = listOf("https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter").map(::url),
     val wikipedia: HttpUrl = url("https://en.wikipedia.org/w/api.php"),
     val wikivoyage: HttpUrl = url("https://en.wikivoyage.org/w/api.php"),
     val wikidata: HttpUrl = url("https://query.wikidata.org/sparql"),

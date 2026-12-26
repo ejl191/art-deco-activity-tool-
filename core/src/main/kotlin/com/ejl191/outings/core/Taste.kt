@@ -120,7 +120,7 @@ object Details {
         "arcade" to "arcades", "ice skating" to "ice skating", "hot spring" to "hot springs", "sauna" to "saunas", "planetarium" to "planetariums",
         "observatory" to "observatories", "archaeology" to "archaeological sites", "bridge" to "bridges", "tower" to "towers", "house" to "historic houses",
         "nightclub" to "nightclubs", "winery" to "wineries", "brewery" to "breweries", "distillery" to "distilleries", "ice cream" to "ice cream",
-        "cemetery" to "cemeteries", "square" to "squares", "chocolate" to "chocolate shops", "water park" to "water parks", "pub" to "pubs",
+        "cemetery" to "cemeteries", "stadium" to "stadiums", "city gate" to "city gates and walls", "boat tour" to "boat tours", "arts center" to "arts centers", "square" to "squares", "chocolate" to "chocolate shops", "water park" to "water parks", "pub" to "pubs",
         "national park" to "national parks", "nature reserve" to "nature reserves", "steakhouse" to "steakhouses", "barbecue" to "barbecue", "sushi" to "sushi",
         "pizza" to "pizza", "burgers" to "burgers", "coffee" to "coffee shops", "opera" to "opera", "musical" to "musicals", "comedy" to "comedy", "ballet" to "ballet",
     )

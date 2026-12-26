@@ -39,6 +39,20 @@ class LiveTest {
         assertTrue(found.spots.count { Source.WIKIVOYAGE in it.sources } > 5)
     }
 
+    /** Everything but the map, which has its own busy spells. */
+    private fun guides(name: String, at: Point, km: Double) = runBlocking {
+        val found = finder.find(Trip("c", Area(name, at = at), "$today", "${today.plusDays(2)}", km), Keys(), today, ZoneId.of("UTC"), only = setOf(Source.WIKIPEDIA, Source.WIKIVOYAGE, Source.ATLAS)).toList().last()
+        println("== Guides, $name: ${found.spots.size}, problems ${found.problems}, by source ${Source.entries.associateWith { s -> found.spots.count { s in it.sources } }.filterValues { it > 0 }}")
+        val wiki = found.spots.filter { Source.WIKIPEDIA in it.sources }
+        for (k in wiki.map { it.kind }.distinct()) println("   $k: ${wiki.filter { it.kind == k }.sortedByDescending { it.fame }.take(14).map { "${it.name} (${it.about?.take(50)}) ${"%.2f".format(it.fame)}" }}")
+        println("   Famous: ${found.spots.filter { it.famous }.sortedByDescending { it.fame }.take(60).map { it.name }}")
+        assertEquals(emptyMap<Source, String>(), found.problems)
+    }
+
+    @Test fun guidesToChicago() = guides("Chicago", Point(41.8781, -87.6298), 10.0)
+    @Test fun guidesToParis() = guides("Paris", Point(48.8566, 2.3522), 5.0)
+    @Test fun guidesToMarfa() = guides("Marfa", Point(30.3095, -104.0207), 50.0)
+
     @Test fun smallTown() { assertTrue(look("Marfa", Point(30.3095, -104.0207), 10.0).spots.size > 5) }
     @Test fun paris() { assertTrue(look("Paris", Point(48.8566, 2.3522), 5.0).spots.size > 300) }
 

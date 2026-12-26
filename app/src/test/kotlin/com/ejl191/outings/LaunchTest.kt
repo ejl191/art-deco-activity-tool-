@@ -34,6 +34,8 @@ class LaunchTest {
     private val server = MockWebServer()
     private val asked = CopyOnWriteArrayList<String>()
     @Volatile private var mapWorks = true
+    @Volatile private var articlesBusy = false
+    @Volatile private var articles = """{"query":{"pages":[]}}"""
 
     private val places = """{"elements":[
         {"type":"way","id":1,"center":{"lat":41.8662,"lon":-87.6169},"tags":{"name":"Field Museum","tourism":"museum","museum":"natural_history","wikidata":"Q1122595","wikipedia":"en:Field Museum","opening_hours":"24/7"}},
@@ -51,7 +53,8 @@ class LaunchTest {
                     "/osm" -> if (mapWorks) MockResponse().setBody(places) else MockResponse().setResponseCode(500)
                     "/geo" -> MockResponse().setBody("""{"results":[{"name":"Chicago","latitude":41.8781,"longitude":-87.6298,"admin1":"Illinois","country":"United States","country_code":"US","timezone":"America/Chicago"}]}""")
                     "/wikidata" -> MockResponse().setBody("""{"results":{"bindings":[]}}""")
-                    "/wikipedia", "/voyage" -> MockResponse().setBody("""{"query":{"pages":[]}}""")
+                    "/wikipedia" -> if (articlesBusy) MockResponse().setResponseCode(503) else MockResponse().setBody(articles)
+                    "/voyage" -> MockResponse().setBody("""{"query":{"pages":[]}}""")
                     else -> MockResponse().setResponseCode(500) // Weather is down, which must not matter.
                 }
             }
@@ -65,6 +68,18 @@ class LaunchTest {
     private fun await(text: String) = rule.waitUntilAtLeastOneExists(hasText(text, substring = true), 15_000)
     private fun gone(text: String) = rule.waitUntilDoesNotExist(hasText(text, substring = true), 15_000)
     private fun tap(text: String) = rule.onNodeWithText(text).performClick()
+    private fun shows(text: String) = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+
+    /** Answers the card on screen, then waits until that card has gone, so that the next answer is for the next card. */
+    private fun answer(with: String) {
+        val before = app.journal.answers().flatMap { it.spot.ids }.toSet()
+        tap(with)
+        rule.waitUntil(15_000) { app.journal.answers().any { it.spot.id !in before } }
+        val name = app.journal.answers().first { it.spot.id !in before }.spot.name
+        rule.waitUntil(15_000) { !shows(name) }
+        Thread.sleep(400) // Quicker taps count as a double tap.
+    }
+
     private fun allow(vararg permissions: String) = shadowOf(app).grantPermissions(*permissions)
     private fun stand(at: Point) {
         val manager = app.getSystemService(LocationManager::class.java)
@@ -84,12 +99,12 @@ class LaunchTest {
 
             await("from the center")
             // Say no to one military museum, and the other goes with it.
-            repeat(5) { if (rule.onAllNodesWithText("Armory Museum").fetchSemanticsNodes().isEmpty() && rule.onAllNodesWithText("Regiment Museum").fetchSemanticsNodes().isEmpty()) { tap("Yes"); rule.waitForIdle(); Thread.sleep(300) } }
-            tap("No")
+            repeat(5) { if (!shows("Armory Museum") && !shows("Regiment Museum")) answer("Yes") }
+            answer("No")
             await("No more military museums")
             scenario.recreate() // As when the phone is turned.
             await("Chicago")
-            repeat(5) { if (rule.onAllNodesWithText("That is everything").fetchSemanticsNodes().isEmpty() && rule.onAllNodesWithText("Yes").fetchSemanticsNodes().isNotEmpty()) { tap("Yes"); rule.waitForIdle(); Thread.sleep(300) } }
+            repeat(3 - app.journal.answers().count { it.verdict == Verdict.YES }) { rule.waitUntil(15_000) { shows("Yes") }; answer("Yes") }
             await("That is everything")
 
             tap("Plan")
@@ -130,6 +145,29 @@ class LaunchTest {
             rule.waitUntil(5_000) { app.journal.answers().isEmpty() }
         }
         assertEquals("$today", app.journal.trip(app.journal.settings.value.trip!!)!!.from)
+    }
+
+    @Test fun `a busy service is asked again without a tap`() {
+        articles = """{"query":{"pages":[{"pageid":9,"title":"Cloud Gate","length":60000,"coordinates":[{"lat":41.8826,"lon":-87.6233}],"description":"Sculpture in Chicago","pageprops":{"wikibase_item":"Q9"}}]}}"""
+        articlesBusy = true
+        allow(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        stand(Point(41.8781, -87.6298))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            await("Near me, today")
+            tap("Near me, today")
+            lateinit var model: OutingsViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[OutingsViewModel::class.java] }
+            fun until(ready: (Discover) -> Boolean) = rule.waitUntil(20_000) { rule.waitForIdle(); ready(model.discover.value) }
+            until { it.problems.isNotEmpty() && it.waiting.isEmpty() }
+            assertEquals(mapOf(Source.WIKIPEDIA to Finder.BUSY), model.discover.value.problems)
+            assertEquals(5, model.discover.value.total)
+            val before = asked.count { it == "/osm" }
+            articlesBusy = false
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(21))
+            until { it.total == 6 && it.waiting.isEmpty() }
+            assertEquals(emptyMap<Source, String>(), model.discover.value.problems)
+            assertEquals("only the busy one is asked again", before, asked.count { it == "/osm" })
+        }
     }
 
     @Test fun `a history file teaches taste`() {

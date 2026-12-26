@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class HttpException(val code: Int, host: String, val body: String = "") : IOException("$host returned HTTP $code")
+class HttpException(val code: Int, host: String, val body: String = "", /** Seconds the server asked for before another try. */ val wait: Int? = null) : IOException("$host returned HTTP $code")
 
 class Http(
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -33,7 +33,7 @@ class Http(
         .callTimeout(50, TimeUnit.SECONDS)
         .build(),
     /** Waits before each retry of a busy server, in milliseconds. */
-    private val retryDelays: List<Long> = listOf(1_000, 3_000),
+    internal val retryDelays: List<Long> = listOf(1_000, 4_000),
 ) {
     suspend fun bytes(url: HttpUrl): ByteArray = retrying { fetch(url, null, emptyMap()) }
 
@@ -50,13 +50,14 @@ class Http(
     suspend fun json(url: HttpUrl, headers: Map<String, String>): JsonElement = parse(url, fetch(url, null, headers))
 
     private suspend fun retrying(work: suspend () -> ByteArray): ByteArray {
-        for (wait in retryDelays) {
-            try {
+        for (usual in retryDelays) {
+            val asked = try {
                 return work()
             } catch (e: HttpException) {
-                if (e.code !in BUSY) throw e
+                if (e.code !in BUSY || (e.wait ?: 0) > PATIENCE) throw e
+                e.wait
             }
-            delay(wait)
+            delay(maxOf(usual, (asked ?: 0) * 1000L))
         }
         return work()
     }
@@ -77,7 +78,7 @@ class Http(
                 override fun onResponse(call: Call, response: Response) {
                     val result = runCatching {
                         response.use {
-                            if (!it.isSuccessful) throw HttpException(it.code, url.host, runCatching { it.peekBody(4_000).string() }.getOrDefault(""))
+                            if (!it.isSuccessful) throw HttpException(it.code, url.host, runCatching { it.peekBody(4_000).string() }.getOrDefault(""), it.header("Retry-After")?.trim()?.toIntOrNull())
                             it.body!!.bytes()
                         }
                     }
@@ -100,6 +101,8 @@ class Http(
 
     private companion object {
         val BUSY = setOf(429, 502, 503, 504)
+        /** The longest wait worth making someone sit through, in seconds. */
+        const val PATIENCE = 20
     }
 }
 
