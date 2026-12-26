@@ -7,21 +7,28 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ejl191.outings.Actions
+import com.ejl191.outings.Answer
 import com.ejl191.outings.core.*
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val Day = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
 
+@Composable
+fun PlaceScreen(spot: Spot, s: Screen, actions: Actions) = Column(Modifier.fillMaxSize()) {
+    val answer = remember(s.likes, s.learned) { (s.likes.here + s.likes.elsewhere).firstOrNull { a -> a.spot.ids.any { it in spot.ids } } }
+    About(spot, answer, s, actions, Modifier.weight(1f))
+    // The same three answers as on the card, always in view while reading.
+    if (answer == null) Answers { actions.answer(spot, it); actions.back() }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PlaceScreen(spot: Spot, s: Screen, actions: Actions) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+private fun About(spot: Spot, answer: Answer?, s: Screen, actions: Actions, modifier: Modifier) = Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
     val trip = s.discover.trip
     val m = s.settings.measures
-    val answer = remember(s.likes, s.learned) { (s.likes.here + s.likes.elsewhere).firstOrNull { a -> a.spot.ids.any { it in spot.ids } } }
     PageTitle(spot.name, spot.kind.label + (Details.main(spot.details)?.takeIf { it !in setOf("offbeat", "free") }?.let { ", ${Details.word(it)}" } ?: ""), actions::back)
     if (spot.photo != null) {
         Picture(spot, Modifier.fillMaxWidth().height(230.dp))
@@ -59,8 +66,5 @@ fun PlaceScreen(spot: Spot, s: Screen, actions: Actions) = Column(Modifier.fillM
         SwitchRow("I have been here", answer.done) { actions.done(answer, it) }
         Help("Places you have been are left out of plans, and still count toward your taste.")
         TextButton({ actions.withdraw(answer); actions.back() }) { Text("Take off the list") }
-    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton({ actions.answer(spot, Verdict.NO); actions.back() }, Modifier.weight(1f).heightIn(min = 52.dp), shape = MaterialTheme.shapes.extraSmall) { Text("No", textAlign = TextAlign.Center) }
-        Button({ actions.answer(spot, Verdict.YES); actions.back() }, Modifier.weight(1f).heightIn(min = 52.dp), shape = MaterialTheme.shapes.extraSmall) { Text("Yes", textAlign = TextAlign.Center) }
     }
 }

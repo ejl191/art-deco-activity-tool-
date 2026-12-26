@@ -135,15 +135,20 @@ class ScreensTest {
         shot("place")
         reach("Atlas Obscura").performClick()
         assertEquals("https://www.atlasobscura.com/places/money-museum", asked.last())
-        reach("No").performClick()
-        assertEquals("Money Museum" to Verdict.NO, answered)
-        assertTrue(screen.pages.isEmpty())
+        // All three answers are on screen without scrolling, and each goes back to the cards.
+        for ((label, verdict) in listOf("No" to Verdict.NO, "Not now" to Verdict.LATER, "Yes" to Verdict.YES)) {
+            screen = screen.copy(pages = listOf(Page.Place(f.money)))
+            rule.onNodeWithText(label).assertIsDisplayed()
+            tap(label)
+            assertEquals("Money Museum" to verdict, answered)
+            assertTrue(screen.pages.isEmpty())
+        }
     }
 
     @Test fun `a liked place`() {
         screen = screen.copy(pages = listOf(Page.Place(f.institute)))
         show(Palette.IVORY)
-        rule.onNodeWithText("Yes").assertDoesNotExist()
+        for (label in listOf("No", "Not now", "Yes")) rule.onNodeWithText(label).assertDoesNotExist()
         reach("I have been here").performClick()
         assertEquals("done Art Institute of Chicago true", asked.last())
         shot("place-liked-ivory")
@@ -234,5 +239,8 @@ class ScreensTest {
         tap("Plan")
         rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Build my itinerary"))
         shot("small-plan")
+        screen = screen.copy(pages = listOf(Page.Place(f.money)))
+        for (label in listOf("No", "Not now", "Yes")) rule.onNodeWithText(label).assertIsDisplayed()
+        shot("small-place")
     }
 }

@@ -194,7 +194,7 @@ private fun TasteOffer(actions: Actions) = Panel("Make It Yours", Modifier.paddi
 
 /** The three answers. They stay in the same place, so they can be pressed one after another. */
 @Composable
-private fun Answers(onAnswer: (Verdict) -> Unit) = Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+internal fun Answers(onAnswer: (Verdict) -> Unit) = Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     AnswerButton("No", Verdict.NO, Modifier.weight(1f), onAnswer)
     AnswerButton("Not now", Verdict.LATER, Modifier.weight(1f), onAnswer)
     AnswerButton("Yes", Verdict.YES, Modifier.weight(1f), onAnswer)

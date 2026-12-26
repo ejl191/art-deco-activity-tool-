@@ -69,8 +69,8 @@ fun HomeScreen(s: Screen, onNoticeShown: (Notice) -> Unit, actions: Actions) {
     Scaffold(
         containerColor = Deco.Ground,
         snackbarHost = {
-            // On Discover the bar goes above the three answers, so it never covers them.
-            val lift = if (page == null && tab == Tab.DISCOVER && s.discover.cards.isNotEmpty()) Modifier.padding(bottom = 92.dp) else if (page != null) Modifier.navigationBarsPadding().imePadding() else Modifier
+            // The bar goes above the three answers, so it never covers them.
+            val lift = if (page == null && tab == Tab.DISCOVER && s.discover.cards.isNotEmpty()) Modifier.padding(bottom = 92.dp) else if (page is Page.Place) Modifier.navigationBarsPadding().padding(bottom = 92.dp) else if (page != null) Modifier.navigationBarsPadding().imePadding() else Modifier
             SnackbarHost(snack, lift) {
                 Snackbar(it, shape = MaterialTheme.shapes.extraSmall, containerColor = Deco.Ink, contentColor = Deco.Ground, actionColor = if (Deco.palette.light) Palette.MIDNIGHT.accent else Palette.IVORY.accent)
             }
