@@ -1,0 +1,13 @@
+==See==
+* {{see
+| name=[[Field Museum]] | alt= | url=http://www.fieldmuseum.org/ | email=
+| address=1400 S Lake Shore Dr | lat=41.866 | long=-87.617 | directions=
+| phone=+1 312-922-9410 | hours=9AM-5PM daily | price=$24
+| wikipedia=Field Museum of Natural History | wikidata=Q1122595
+| content='''Learn everything''' that dead things can teach us about the past. Home to Sue, the [[Tyrannosaurus|T-Rex]], and more.<ref>x</ref>
+}}
+* {{see | name=Nowhere | lat= | long= | content=No position is given here.}}
+* {{do | name=Second City | lat=41.9117 | long=-87.6347 | content=Comedy theater that launched many careers.}}
+==Eat==
+* {{eat | name=Lou Mitchell's | address=565 W Jackson | lat=41.8782 | long=-87.6417 | hours=M-F 5:30AM-3PM, Sa 7AM-3PM, Su 7AM-3PM | price={{USD|8}} | content=Doughnut holes and Milk Duds since 1923.}}
+* {{sleep | name=Some Hotel | lat=41.88 | long=-87.64 | content=A bed.}}

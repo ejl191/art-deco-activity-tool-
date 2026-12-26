@@ -1,0 +1,190 @@
+package com.ejl191.outings.core
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.floor
+
+/** Keys the person has added. Everything works without them. */
+data class Keys(val google: String? = null, val ticketmaster: String? = null)
+
+/** What has been found so far. [waiting] shrinks as each source answers. */
+@Serializable
+data class Found(val spots: List<Spot> = emptyList(), val waiting: Set<Source> = emptySet(), val problems: Map<Source, String> = emptyMap(), val time: Long = 0)
+
+/** Asks every source about an area and puts the answers together. One that fails is named, and the rest still count. */
+class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null) {
+    val osm = Osm(http, at)
+    val wikipedia = Wikipedia(http, at)
+    val wikivoyage = Wikivoyage(http, at)
+    val atlas = Atlas(http, at)
+    val google = GooglePlaces(http, at, app)
+    val ticketmaster = Ticketmaster(http, at)
+    val meteo = OpenMeteo(http, at)
+
+    /** [spend] is asked before Google searches are used, with how many, and may refuse to stay inside the free allowance. */
+    fun find(trip: Trip, keys: Keys, today: LocalDate, zone: ZoneId, only: Set<Source>? = null, spend: suspend (Int) -> Boolean = { true }): Flow<Found> = channelFlow {
+        val center = trip.area.at
+        val km = trip.reach
+        val days = trip.days(today)
+        val jobs = buildMap<Source, suspend () -> List<Spot>> {
+            put(Source.OSM) { osm.around(center, km) }
+            put(Source.WIKIPEDIA) { wikipedia.around(center, km) }
+            put(Source.WIKIVOYAGE) { wikivoyage.around(center, km) }
+            put(Source.ATLAS) { atlas.around(center, km) }
+            keys.google?.let { key -> put(Source.GOOGLE) { google(key, center, km, spend) } }
+            keys.ticketmaster?.takeIf { days.isNotEmpty() }?.let { key -> put(Source.TICKETMASTER) { ticketmaster.around(key, center, km, days.first(), days.last(), zone) } }
+        }.filterKeys { only == null || it in only }
+        val lock = Mutex()
+        val answers = mutableMapOf<Source, List<Spot>>()
+        val problems = mutableMapOf<Source, String>()
+        val waiting = jobs.keys.toMutableSet()
+        send(Found(waiting = waiting.toSet()))
+        for ((source, job) in jobs) launch {
+            val result = try {
+                Result.success(job())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                Result.failure(e)
+            }
+            lock.withLock {
+                result.onSuccess { answers[source] = it }.onFailure { problems[source] = explain(source, it) }
+                waiting -= source
+                send(Found(Merge.all(Source.entries.mapNotNull { answers[it] }), waiting.toSet(), problems.toMap(), System.currentTimeMillis() / 1000))
+            }
+        }
+    }
+
+    private suspend fun google(key: String, center: Point, km: Double, spend: suspend (Int) -> Boolean): List<Spot> {
+        if (!spend(google.cost)) throw IOException("this month's free searches are used up")
+        var problem: IOException? = null
+        val spots = google.groups.flatMap { g ->
+            try { google.around(key, center, km, g) } catch (e: IOException) { if (e is HttpException && e.code in setOf(401, 403)) throw e; problem = e; emptyList() }
+        }
+        if (spots.isEmpty()) problem?.let { throw it }
+        return spots
+    }
+
+    /** Adds opening sentences and pictures from Wikipedia to places that have an article. */
+    suspend fun describe(spots: List<Spot>): Map<String, Pair<String?, String?>> {
+        val titles = spots.mapNotNull { it.article }.distinct()
+        val found = titles.chunked(20).map { wikipedia.describe(it) }.fold(emptyMap<String, Pair<String?, String?>>()) { a, b -> a + b }
+        return spots.mapNotNull { s -> found[s.article]?.let { s.id to it } }.toMap()
+    }
+
+    /** Works out what visited places were. Returns each with its [Been.key]. */
+    suspend fun identify(been: List<Been>, googleKey: String?, lookUp: suspend (Int) -> Boolean, progress: (Int) -> Unit = {}): Map<String, Spot> {
+        val out = mutableMapOf<String, Spot>()
+        var left = been
+        if (googleKey != null) {
+            for (b in been.filter { it.placeId != null }) {
+                if (!lookUp(1)) break
+                try { google.identify(googleKey, b.placeId!!)?.let { out[b.key] = it } } catch (e: HttpException) { if (e.code != 404) break }
+                progress(out.size)
+            }
+            left = been.filter { it.key !in out }
+        }
+        for (batch in left.chunked(20)) {
+            val near = osm.identify(batch.map { it.at })
+            for (b in batch) match(b, near)?.let { out[b.key] = it }
+            progress(been.size - left.size + left.indexOf(batch.last()) + 1)
+        }
+        return out
+    }
+
+    companion object {
+        /** Large places are mapped by their middle, which can be a walk from where someone stood. */
+        private val roomy = mapOf(Kind.PARK to 0.8, Kind.GARDEN to 0.8, Kind.ZOO to 1.2, Kind.THEME_PARK to 1.5, Kind.NATURE to 5.0, Kind.BEACH to 1.5, Kind.HISTORIC to 0.3)
+
+        internal fun match(b: Been, near: List<Spot>): Spot? {
+            b.name?.let { name -> near.filter { Merge.alike(it.name, name) && it.at.to(b.at) < maxOf(0.5, roomy[it.kind] ?: 0.0) }.minByOrNull { it.at.to(b.at) }?.let { return it } }
+            fun gap(s: Spot): Double {
+                val km = s.at.to(b.at)
+                val room = roomy[s.kind]
+                return if (room != null && km <= room) minOf(km, 0.05 + km * 0.04) else km
+            }
+            return near.minByOrNull(::gap)?.takeIf { gap(it) <= 0.08 }
+        }
+
+        internal fun explain(source: Source, e: Throwable): String {
+            val said = (e as? HttpException)?.body?.let { b -> runCatching { Json.parseToJsonElement(b)["error"]["message"].text() ?: Json.parseToJsonElement(b)["fault"]["faultstring"].text() }.getOrNull() }
+            return when {
+                e is HttpException && e.code in setOf(400, 401, 403) && source in setOf(Source.GOOGLE, Source.TICKETMASTER) -> "did not accept the key" + (said?.let { ": ${it.take(200)}" } ?: "")
+                e is HttpException && e.code in setOf(429, 502, 503, 504) -> "is busy"
+                e is HttpException -> "answered with an error (${e.code})"
+                source == Source.GOOGLE && e.message?.contains("free searches") == true -> "was skipped, because ${e.message}"
+                else -> "could not be reached"
+            }
+        }
+    }
+}
+
+/** Recognizes the same place in several sources and keeps the best of each. */
+object Merge {
+    fun all(lists: List<List<Spot>>): List<Spot> {
+        val out = mutableListOf<Spot>()
+        val byItem = HashMap<String, Int>()
+        val byArticle = HashMap<String, Int>()
+        val cells = HashMap<Pair<Int, Int>, MutableList<Int>>()
+        fun cell(p: Point) = floor(p.latitude * 100).toInt() to floor(p.longitude * 100).toInt()
+        fun near(p: Point) = cell(p).let { (a, b) -> (a - 1..a + 1).flatMap { x -> (b - 1..b + 1).flatMap { y -> cells[x to y].orEmpty() } } }
+        for (s in lists.flatten()) {
+            val at = if (s.showing != null) null else s.item?.let(byItem::get) ?: s.article?.let(byArticle::get) ?: near(s.at).firstOrNull { i -> same(out[i], s) }
+            val i = if (at != null) { out[at] = join(out[at], s); at } else { out += s; cells.getOrPut(cell(s.at)) { mutableListOf() } += out.lastIndex; out.lastIndex }
+            out[i].item?.let { byItem[it] = i }
+            out[i].article?.let { byArticle[it] = i }
+        }
+        return out
+    }
+
+    private fun same(a: Spot, b: Spot): Boolean {
+        if (a.showing != null || b.showing != null) return false
+        // Two different items are two different places, however alike their names.
+        if (a.item != null && b.item != null) return false
+        val km = a.at.to(b.at)
+        val akin = a.kind.group == b.kind.group || setOf(a.kind.group, b.kind.group) == setOf(Group.SEE, Group.DO)
+        return akin && (km < 0.5 && plain(a.name) == plain(b.name) || km < 0.2 && alike(a.name, b.name))
+    }
+
+    private fun plain(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("""\p{M}"""), "").removePrefix("the ").replace("&", "and").filter(Char::isLetterOrDigit)
+    private val filler = setOf("the", "of", "and", "at", "in", "de", "la", "le", "el", "a")
+    private fun words(s: String) = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("""\p{M}"""), "").split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() && it !in filler }.toSet()
+
+    /** "Art Institute" and "The Art Institute of Chicago", but not "Lincoln Park" and "Lincoln Park Zoo". */
+    fun alike(a: String, b: String): Boolean {
+        if (plain(a) == plain(b)) return true
+        val (x, y) = words(a) to words(b)
+        val shared = x.intersect(y).size
+        if (shared == 0) return false
+        val odd = (x union y) - (x intersect y)
+        // A word that names a kind of place makes it a different place.
+        if (odd.any { it in telling }) return false
+        return shared >= 2 && shared.toDouble() / minOf(x.size, y.size) == 1.0 || shared.toDouble() / (x union y).size >= 0.75
+    }
+
+    private val telling = setOf("zoo", "park", "garden", "gardens", "museum", "cafe", "store", "shop", "church", "chapel", "library", "theater", "theatre", "conservatory", "beach", "bridge", "tower", "fountain", "aquarium", "gallery", "hall", "north", "south", "east", "west", "restaurant", "bar", "station")
+    private val vague = setOf(Kind.LANDMARK, Kind.CURIOSITY, Kind.HISTORIC)
+
+    private fun join(a: Spot, b: Spot): Spot {
+        val kind = if (a.kind in vague && b.kind !in vague) b.kind else a.kind
+        val hours = when { b.googleHours -> b.hours; a.googleHours -> a.hours; else -> a.hours?.takeIf { Hours.parse(it) != null } ?: b.hours ?: a.hours }
+        return a.copy(
+            kind = kind,
+            // Only details that suit the kind that was kept.
+            details = if (a.kind == b.kind) a.details + b.details else (if (kind == a.kind) a.details else b.details) + (a.details + b.details).filter { it == "offbeat" || it == "art deco" || it == "free" },
+            about = listOfNotNull(a.about, b.about).maxByOrNull { it.length }, hours = hours, googleHours = hours != null && (b.googleHours || a.googleHours),
+            fame = (maxOf(a.fame, b.fame) + 0.05).coerceAtMost(1.0), address = a.address ?: b.address, website = a.website ?: b.website, article = a.article ?: b.article, item = a.item ?: b.item,
+            atlas = a.atlas ?: b.atlas, photo = a.photo ?: b.photo, rating = a.rating ?: b.rating, ratings = a.ratings ?: b.ratings, price = a.price ?: b.price, googleId = a.googleId ?: b.googleId,
+            sources = a.sources + b.sources, also = a.also + b.ids - a.id,
+        )
+    }
+}

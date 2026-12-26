@@ -1,0 +1,22 @@
+{
+  "semanticSegments": [
+    { "startTime": "2025-05-03T09:00:00.000-05:00", "endTime": "2025-05-03T11:00:00.000-05:00",
+      "timelinePath": [ { "point": "41.8790°, -87.6240°", "time": "2025-05-03T09:10:00.000-05:00" } ] },
+    { "startTime": "2025-05-03T11:00:00.000-05:00", "endTime": "2025-05-03T13:30:00.000-05:00", "startTimeTimezoneUtcOffsetMinutes": -300,
+      "visit": { "hierarchyLevel": 0, "probability": 0.94, "topCandidate": { "placeId": "ChIJart", "semanticType": "UNKNOWN", "probability": 0.8, "placeLocation": { "latLng": "41.8795845°, -87.6237133°" } } } },
+    { "startTime": "2025-06-07T11:00:00.000-05:00", "endTime": "2025-06-07T12:30:00.000-05:00",
+      "visit": { "hierarchyLevel": 0, "probability": 0.9, "topCandidate": { "placeId": "ChIJart", "semanticType": "UNKNOWN", "probability": 0.8, "placeLocation": { "latLng": "41.8795845°, -87.6237133°" } } } },
+    { "startTime": "2025-06-07T19:00:00.000-05:00", "endTime": "2025-06-08T08:00:00.000-05:00",
+      "visit": { "topCandidate": { "placeId": "ChIJhome", "semanticType": "INFERRED_HOME", "placeLocation": { "latLng": "41.9000°, -87.6500°" } } } },
+    { "startTime": "2025-06-09T09:00:00.000-05:00", "endTime": "2025-06-09T17:00:00.000-05:00",
+      "visit": { "topCandidate": { "placeId": "ChIJwork", "semanticType": "INFERRED_WORK", "placeLocation": { "latLng": "41.8800°, -87.6300°" } } } },
+    { "startTime": "2025-06-09T17:20:00.000-05:00", "endTime": "2025-06-09T17:24:00.000-05:00",
+      "visit": { "topCandidate": { "placeId": "ChIJquick", "semanticType": "UNKNOWN", "placeLocation": { "latLng": "41.8810°, -87.6310°" } } } },
+    { "startTime": "2025-09-12T10:00:00.000+02:00", "endTime": "2025-09-12T13:00:00.000+02:00",
+      "visit": { "topCandidate": { "placeId": "ChIJlouvre", "semanticType": "UNKNOWN", "placeLocation": { "latLng": "48.8606°, 2.3376°" } } } },
+    { "startTime": "2025-09-11T10:00:00.000+02:00", "endTime": "2025-09-15T13:00:00.000+02:00",
+      "timelineMemory": { "trip": { "distanceFromOriginKms": 6650, "destinations": [ { "identifier": { "placeId": "ChIJparis" } } ] } } }
+  ],
+  "rawSignals": [ { "wifiScan": { "note": "a \"quoted\" ] } brace", "devicesRecords": [ { "mac": 1 }, { "mac": 2 } ] } } ],
+  "userLocationProfile": { "frequentPlaces": [ { "placeId": "ChIJhome", "placeLocation": "41.9000°, -87.6500°", "label": "HOME" } ] }
+}

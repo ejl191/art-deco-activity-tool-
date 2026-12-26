@@ -1,0 +1,196 @@
+package com.ejl191.outings.core
+
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Every source against a local server. */
+class FinderTest {
+    private val server = MockWebServer()
+    private val answers = ConcurrentHashMap<String, () -> MockResponse>()
+    private val asked = CopyOnWriteArrayList<RecordedRequest>()
+    private val bodies = ConcurrentHashMap<String, String>()
+    private lateinit var finder: Finder
+    private val chicago = Point(41.88, -87.63)
+    private val trip = Trip("t", Area("Chicago", at = chicago), "2026-12-28", "2026-12-30")
+    private val zone = ZoneId.of("America/Chicago")
+    private val today = LocalDate.parse("2026-12-26")
+
+    private fun ok(body: String) = { MockResponse().setBody(body) }
+    private fun code(n: Int, body: String = "{}") = { MockResponse().setResponseCode(n).setBody(body) }
+
+    @Before fun start() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                asked += request
+                val path = request.requestUrl!!.encodedPath
+                bodies[path] = request.body.readUtf8()
+                return (answers[path] ?: answers.entries.firstOrNull { path.startsWith(it.key) }?.value)?.invoke() ?: MockResponse().setResponseCode(500)
+            }
+        }
+        server.start()
+        fun url(p: String): HttpUrl = server.url(p)
+        finder = Finder(
+            Http(retryDelays = emptyList()),
+            Endpoints(listOf(url("/osm1"), url("/osm2")), url("/wikipedia"), url("/voyage"), url("/wikidata"), url("/google/"), url("/tm"), url("/geo"), url("/weather")),
+            AppIdentity("com.example", "AB12"),
+        )
+        answers["/osm1"] = ok("""{"elements":[
+            {"type":"way","id":1,"center":{"lat":41.8662,"lon":-87.6169},"tags":{"name":"Field Museum","tourism":"museum","wikidata":"Q1122595","wikipedia":"en:Field Museum of Natural History","opening_hours":"Mo-Su 09:00-17:00","website":"https://www.fieldmuseum.org"}},
+            {"type":"node","id":2,"lat":41.8827,"lon":-87.6233,"tags":{"name":"Cloud Gate","tourism":"artwork","artwork_type":"sculpture","wikidata":"Q1103024"}},
+            {"type":"node","id":3,"lat":41.88,"lon":-87.63,"tags":{"name":"Siam","amenity":"restaurant","cuisine":"thai;noodle","opening_hours":"Mo-Su 11:00-22:00"}},
+            {"type":"node","id":4,"lat":41.88,"lon":-87.63,"tags":{"amenity":"restaurant"}},
+            {"type":"node","id":5,"lat":41.88,"lon":-87.63,"tags":{"name":"Private Park","leisure":"park","access":"private"}},
+            {"type":"way","id":6,"center":{"lat":41.8794,"lon":-87.6290},"tags":{"name":"Field Building","building:architecture":"art_deco","wikidata":"Q5447050"}}]}""")
+        answers["/wikipedia"] = ok("""{"query":{"pages":[
+            {"pageid":10,"title":"Field Museum of Natural History","coordinates":[{"lat":41.8663,"lon":-87.617}],"description":"Natural history museum in Chicago, Illinois","length":60000,"pageprops":{"wikibase_item":"Q1122595"},"thumbnail":{"source":"https://x/field.jpg"}},
+            {"pageid":11,"title":"Buckingham Fountain","coordinates":[{"lat":41.8757,"lon":-87.6189}],"description":"Fountain in Chicago","length":15000},
+            {"pageid":12,"title":"Jones College Prep High School","coordinates":[{"lat":41.8737,"lon":-87.6275}],"description":"School in Chicago"},
+            {"pageid":13,"title":"Untold","coordinates":[{"lat":41.87,"lon":-87.62}]}]}}""")
+        answers["/voyage"] = ok("""{"query":{"pages":[{"pageid":9,"title":"Chicago/Near South","revisions":[{"slots":{"main":{"content":${kotlinx.serialization.json.JsonPrimitive(javaClass.getResource("/voyage.txt")!!.readText())}}}}]}]}}""")
+        answers["/wikidata"] = ok("""{"results":{"bindings":[
+            {"item":{"value":"http://www.wikidata.org/entity/Q1103024"},"itemLabel":{"value":"Cloud Gate"},"itemDescription":{"value":"public sculpture by Anish Kapoor"},"atlas":{"value":"cloud-gate"},"where":{"value":"Point(-87.6233 41.8827)"}},
+            {"item":{"value":"http://www.wikidata.org/entity/Q777"},"itemLabel":{"value":"Money Museum"},"itemDescription":{"value":"museum"},"atlas":{"value":"money-museum"},"where":{"value":"Point(-87.6315 41.8783)"},"article":{"value":"https://en.wikipedia.org/wiki/Money_Museum_%28Chicago%29"}},
+            {"item":{"value":"http://www.wikidata.org/entity/Q778"},"itemLabel":{"value":"Q778"},"atlas":{"value":"nameless"},"where":{"value":"Point(-87.6315 41.8783)"}}]}}""")
+    }
+
+    @After fun stop() = server.shutdown()
+
+    private fun find(keys: Keys = Keys(), spend: suspend (Int) -> Boolean = { true }) = runBlocking { finder.find(trip, keys, today, zone, spend = spend).last() }
+
+    @Test fun `four free sources become one list`() {
+        val found = find()
+        assertEquals(emptyMap<Source, String>(), found.problems)
+        assertEquals(emptySet<Source>(), found.waiting)
+        assertEquals(setOf("Field Museum", "Cloud Gate", "Siam", "Field Building", "Buckingham Fountain", "Second City", "Lou Mitchell's", "Money Museum"), found.spots.map { it.name }.toSet())
+        val field = found.spots.first { it.name == "Field Museum" }
+        assertEquals(setOf(Source.OSM, Source.WIKIPEDIA, Source.WIKIVOYAGE), field.sources)
+        assertEquals("osm:way/1", field.id)
+        assertEquals(setOf("wiki:10", "voy:9/fieldmuseum"), field.also)
+        assertEquals("natural history", field.details.single())
+        assertEquals("https://x/field.jpg", field.photo)
+        assertEquals("Learn everything that dead things can teach us about the past. Home to Sue, the T-Rex, and more.", field.about)
+        assertTrue(field.famous)
+        val gate = found.spots.first { it.name == "Cloud Gate" }
+        assertEquals("https://www.atlasobscura.com/places/cloud-gate", gate.atlasUrl)
+        assertEquals(setOf("statue", "offbeat"), gate.details)
+        assertEquals("Money Museum (Chicago)", found.spots.first { it.name == "Money Museum" }.article)
+        assertEquals(setOf("art deco"), found.spots.first { it.name == "Field Building" }.details)
+        assertEquals("Mo-Fr 05:30-15:00; Sa 07:00-15:00; Su 07:00-15:00", found.spots.first { it.name.startsWith("Lou") }.hours)
+        assertEquals("thai", found.spots.first { it.name == "Siam" }.details.single())
+    }
+
+    @Test fun `an answer survives the same place arriving from another source`() {
+        val early = Spot("wiki:10", "Field Museum of Natural History", Kind.MUSEUM, chicago)
+        assertTrue(Taste(listOf(Opinion.of(early, Verdict.NO, narrow = true))).ruledOut(find().spots.first { it.name == "Field Museum" }))
+    }
+
+    @Test fun `results arrive as they come and failures are named`() {
+        answers["/osm1"] = code(504); answers["/osm2"] = code(429); answers["/wikidata"] = code(500)
+        val steps = runBlocking { finder.find(trip, Keys(), today, zone).toList() }
+        assertEquals(5, steps.size)
+        assertEquals(4, steps.first().waiting.size)
+        assertEquals(mapOf(Source.OSM to "is busy", Source.ATLAS to "answered with an error (500)"), steps.last().problems)
+        assertTrue(steps.last().spots.any { it.name == "Field Museum of Natural History" })
+    }
+
+    @Test fun `a busy map server is passed over for the next`() {
+        val good = answers["/osm1"]!!
+        answers["/osm1"] = ok("""{"elements":[],"remark":"runtime error: Query timed out"}"""); answers["/osm2"] = good
+        assertEquals(emptyMap<Source, String>(), find().problems)
+        assertTrue(java.net.URLDecoder.decode(bodies["/osm2"]!!, "UTF-8").contains("(around:10000,41.88000,-87.63000)"))
+    }
+
+    @Test fun `a Google key adds ratings and hours that are not kept`() {
+        answers["/google/"] = ok("""{"places":[{"id":"ChIJ1","displayName":{"text":"Field Museum"},"location":{"latitude":41.8662,"longitude":-87.6170},"types":["museum","tourist_attraction"],"primaryType":"museum","businessStatus":"OPERATIONAL","rating":4.7,"userRatingCount":28000,
+            "regularOpeningHours":{"periods":[{"open":{"day":1,"hour":9,"minute":0},"close":{"day":1,"hour":17,"minute":0}},{"open":{"day":5,"hour":18,"minute":0},"close":{"day":6,"hour":0,"minute":0}}]}},
+            {"id":"ChIJ2","displayName":{"text":"Gone"},"location":{"latitude":41.8,"longitude":-87.6},"types":["museum"],"businessStatus":"CLOSED_PERMANENTLY"}]}""")
+        var spent = 0
+        val found = find(Keys(google = "secret")) { spent += it; true }
+        val field = found.spots.single { "Field Museum" in it.name }
+        assertEquals(4.7, field.rating!!, 0.0)
+        assertEquals("Su off; Mo 09:00-17:00; Tu off; We off; Th off; Fr 18:00-24:00; Sa off", field.hours)
+        assertNotNull(Hours.parse(field.hours))
+        assertTrue(found.spots.none { it.name == "Gone" })
+        assertEquals(6, spent)
+        val request = asked.first { it.path!!.contains("searchNearby") }
+        assertEquals("/google/places:searchNearby", request.path)
+        assertEquals("secret", request.getHeader("X-Goog-Api-Key"))
+        assertEquals("AB12", request.getHeader("X-Android-Cert"))
+        assertFalse("costs more", request.getHeader("X-Goog-FieldMask")!!.contains("editorialSummary"))
+        val kept = field.forKeeping()
+        assertNull(kept.rating); assertNull(kept.hours); assertEquals("ChIJ1", kept.googleId)
+        assertEquals("Google was skipped, because this month's free searches are used up", "Google " + find(Keys(google = "secret")) { false }.problems[Source.GOOGLE])
+    }
+
+    @Test fun `a refused key says why`() {
+        answers["/google/"] = code(403, """{"error":{"message":"Places API (New) has not been used in project 1 before or it is disabled."}}""")
+        answers["/tm"] = code(401, """{"fault":{"faultstring":"Invalid ApiKey"}}""")
+        val found = find(Keys("bad", "bad"))
+        assertEquals("did not accept the key: Places API (New) has not been used in project 1 before or it is disabled.", found.problems[Source.GOOGLE])
+        assertEquals("did not accept the key: Invalid ApiKey", found.problems[Source.TICKETMASTER])
+        assertEquals("one refusal is enough", 1, asked.count { it.path!!.contains("searchNearby") })
+        assertTrue(found.spots.isNotEmpty())
+    }
+
+    @Test fun `events within the dates`() {
+        fun event(id: String, name: String, extra: String = "", status: String = "onsale") = """{"id":"$id","name":"$name","url":"https://t/$id","dates":{"start":{"localDate":"2026-12-29","localTime":"20:00:00","timeTBA":false},"status":{"code":"$status"}},
+            "classifications":[{"segment":{"name":"Music"},"genre":{"name":"Jazz"}}],"_embedded":{"venues":[{"name":"Green Mill","location":{"latitude":"41.9691","longitude":"-87.6599"}}]}$extra}"""
+        answers["/tm"] = ok("""{"_embedded":{"events":[${event("1", "Big Band Night", ""","priceRanges":[{"min":15.0,"currency":"USD"}]""")},${event("2", "Off", status = "cancelled")},${event("3", "Parking: Big Band Night")}]}}""")
+        val gig = find(Keys(ticketmaster = "k")).spots.single { it.kind == Kind.CONCERT }
+        assertEquals("Big Band Night", gig.name)
+        assertEquals(Showing("2026-12-29", "20:00", "Green Mill", "From $15"), gig.showing)
+        assertEquals(setOf("jazz"), gig.details)
+        val url = asked.first { it.path!!.startsWith("/tm") }.requestUrl!!
+        assertEquals("2026-12-28T06:00:00Z", url.queryParameter("startDateTime"))
+        assertEquals("2026-12-31T06:00:00Z", url.queryParameter("endDateTime"))
+    }
+
+    @Test fun `towns by name`() = runBlocking {
+        answers["/geo"] = ok("""{"results":[{"name":"Portland","latitude":45.5,"longitude":-122.7,"admin1":"Oregon","country":"United States","country_code":"US","timezone":"America/Los_Angeles"},{"name":"Portland","latitude":43.7,"longitude":-70.3,"admin1":"Maine","country":"United States","country_code":"US","timezone":"America/New_York"}]}""")
+        assertEquals("America/New_York", finder.meteo.search("Portland, Maine").single().zone)
+        assertEquals(2, finder.meteo.search("Portland").size)
+        assertEquals("Maine, United States", finder.meteo.search("portland, me").last().region)
+    }
+
+    @Test fun `visited places are recognized`() = runBlocking {
+        val spots = listOf(
+            Spot("a", "Corner Cafe", Kind.CAFE, Point(41.8800, -87.6300)), Spot("b", "Art Institute of Chicago", Kind.MUSEUM, Point(41.8796, -87.6237)), Spot("c", "Lincoln Park", Kind.PARK, Point(41.9210, -87.6340)),
+        )
+        fun been(lat: Double, lon: Double, name: String? = null) = Been(Point(lat, lon), 1, 0, name = name)
+        assertEquals("a", Finder.match(been(41.8801, -87.6301), spots)!!.id)
+        assertEquals("b", Finder.match(been(41.8806, -87.6240, "The Art Institute of Chicago"), spots)!!.id)
+        assertEquals("inside a large park", "c", Finder.match(been(41.9255, -87.6340), spots)!!.id)
+        assertNull(Finder.match(been(41.9500, -87.7000), spots))
+    }
+
+    @Test fun `names of the same place`() {
+        assertTrue(Merge.alike("Art Institute", "The Art Institute of Chicago"))
+        assertTrue(Merge.alike("Café Ba-Ba-Reeba", "Cafe Ba Ba Reeba"))
+        assertFalse(Merge.alike("Lincoln Park", "Lincoln Park Zoo"))
+        assertFalse(Merge.alike("Navy Pier", "Pier Park"))
+    }
+
+    @Test fun `short descriptions are sorted`() {
+        fun kind(s: String) = Sorting.of(s)?.let { it.kind to it.details.firstOrNull() }
+        assertEquals(Kind.MUSEUM to "art", kind("Art museum in Chicago, Illinois"))
+        assertEquals(Kind.WORSHIP to "church", kind("Cathedral in Paris, France"))
+        assertEquals(Kind.LANDMARK to "art deco", kind("Art Deco office building in Chicago"))
+        assertEquals(Kind.MUSEUM to "history", kind("Former prison, now a history museum"))
+        assertNull(kind("Private university in Chicago")); assertNull(kind("Demolished theater in Chicago")); assertNull(kind("American politician"))
+        assertNull(kind("Metro station in Paris"))
+    }
+}
