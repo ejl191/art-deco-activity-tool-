@@ -1,0 +1,165 @@
+package com.ejl191.outings
+
+import android.Manifest
+import android.location.Location
+import android.location.LocationManager
+import android.net.Uri
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
+import androidx.work.ListenableWorker
+import androidx.work.testing.TestListenableWorkerBuilder
+import com.ejl191.outings.core.*
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.*
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.time.LocalDate
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Runs the real application class, activity, storage and searches against a local server. */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h914dp-xhdpi")
+class LaunchTest {
+    @get:Rule val rule = createEmptyComposeRule()
+    private val app get() = RuntimeEnvironment.getApplication() as OutingsApp
+    private val server = MockWebServer()
+    private val asked = CopyOnWriteArrayList<String>()
+    @Volatile private var mapWorks = true
+
+    private val places = """{"elements":[
+        {"type":"way","id":1,"center":{"lat":41.8662,"lon":-87.6169},"tags":{"name":"Field Museum","tourism":"museum","museum":"natural_history","wikidata":"Q1122595","wikipedia":"en:Field Museum","opening_hours":"24/7"}},
+        {"type":"node","id":2,"lat":41.8827,"lon":-87.6233,"tags":{"name":"Armory Museum","tourism":"museum","museum":"military","opening_hours":"24/7"}},
+        {"type":"node","id":3,"lat":41.8837,"lon":-87.6243,"tags":{"name":"Regiment Museum","tourism":"museum","museum":"military","opening_hours":"24/7"}},
+        {"type":"node","id":4,"lat":41.8790,"lon":-87.6260,"tags":{"name":"Siam House","amenity":"restaurant","cuisine":"thai","opening_hours":"24/7"}},
+        {"type":"node","id":5,"lat":41.8757,"lon":-87.6189,"tags":{"name":"Rose Garden","leisure":"garden","opening_hours":"24/7"}}]}"""
+
+    @Before fun start() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl!!.encodedPath
+                asked += path
+                return when (path) {
+                    "/osm" -> if (mapWorks) MockResponse().setBody(places) else MockResponse().setResponseCode(500)
+                    "/geo" -> MockResponse().setBody("""{"results":[{"name":"Chicago","latitude":41.8781,"longitude":-87.6298,"admin1":"Illinois","country":"United States","country_code":"US","timezone":"America/Chicago"}]}""")
+                    "/wikidata" -> MockResponse().setBody("""{"results":{"bindings":[]}}""")
+                    "/wikipedia", "/voyage" -> MockResponse().setBody("""{"query":{"pages":[]}}""")
+                    else -> MockResponse().setResponseCode(500) // Weather is down, which must not matter.
+                }
+            }
+        }
+        server.start()
+        app.endpoints = Endpoints(listOf(server.url("/osm")), server.url("/wikipedia"), server.url("/voyage"), server.url("/wikidata"), server.url("/google/"), server.url("/tm"), server.url("/geo"), server.url("/weather"))
+    }
+
+    @After fun stop() = server.shutdown()
+
+    private fun await(text: String) = rule.waitUntilAtLeastOneExists(hasText(text, substring = true), 15_000)
+    private fun gone(text: String) = rule.waitUntilDoesNotExist(hasText(text, substring = true), 15_000)
+    private fun tap(text: String) = rule.onNodeWithText(text).performClick()
+    private fun allow(vararg permissions: String) = shadowOf(app).grantPermissions(*permissions)
+    private fun stand(at: Point) {
+        val manager = app.getSystemService(LocationManager::class.java)
+        shadowOf(manager).setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+        shadowOf(manager).simulateLocation(Location(LocationManager.NETWORK_PROVIDER).apply { latitude = at.latitude; longitude = at.longitude; accuracy = 20f; time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+    }
+
+    @Test fun `a trip from town to itinerary`() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            await("Where to?")
+            tap("Plan a trip")
+            await("Town or city")
+            rule.onNodeWithText("Town or city").performTextInput("Chicago")
+            await("Illinois, United States")
+            tap("Illinois, United States")
+            rule.onNodeWithText("Find things to do").performScrollTo().performClick()
+
+            await("from the center")
+            // Say no to one military museum, and the other goes with it.
+            repeat(5) { if (rule.onAllNodesWithText("Armory Museum").fetchSemanticsNodes().isEmpty() && rule.onAllNodesWithText("Regiment Museum").fetchSemanticsNodes().isEmpty()) { tap("Yes"); rule.waitForIdle(); Thread.sleep(300) } }
+            tap("No")
+            await("No more military museums")
+            scenario.recreate() // As when the phone is turned.
+            await("Chicago")
+            repeat(5) { if (rule.onAllNodesWithText("That is everything").fetchSemanticsNodes().isEmpty() && rule.onAllNodesWithText("Yes").fetchSemanticsNodes().isNotEmpty()) { tap("Yes"); rule.waitForIdle(); Thread.sleep(300) } }
+            await("That is everything")
+
+            tap("Plan")
+            await("This will use the 3 places you liked")
+            tap("Build my itinerary")
+            await("Swap")
+            rule.onAllNodesWithText("Swap", substring = true).onFirst().assertExists()
+        }
+        val answers = app.journal.answers()
+        assertEquals(setOf("Field Museum", "Siam House", "Rose Garden"), answers.filter { it.verdict == Verdict.YES }.map { it.spot.name }.toSet())
+        assertEquals("one no covers both", 1, answers.count { it.verdict == Verdict.NO })
+        val plan = app.journal.plan(app.journal.trips().single().id)!!
+        assertEquals(setOf("Field Museum", "Siam House", "Rose Garden"), plan.days.flatMap { it.stops }.mapNotNull { it.spot?.name }.toSet())
+        assertEquals(3, plan.days.size)
+
+        // Opened again with no connection, it still shows the trip and the plan.
+        mapWorks = false
+        ActivityScenario.launch(MainActivity::class.java).use {
+            await("Chicago")
+            tap("Plan")
+            await("Swap")
+        }
+    }
+
+    @Test fun `not now lasts for one trip, and undo takes an answer back`() {
+        allow(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        stand(Point(41.8781, -87.6298))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            await("Near me, today")
+            tap("Near me, today")
+            await("away")
+            tap("Not now")
+            await("Not today")
+            assertEquals(Verdict.LATER, app.journal.answers().single().verdict)
+            assertFalse("not now teaches nothing", app.journal.taste().informed)
+            rule.waitUntil(5_000) { rule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
+            tap("Undo")
+            rule.waitUntil(5_000) { app.journal.answers().isEmpty() }
+        }
+        assertEquals("$today", app.journal.trip(app.journal.settings.value.trip!!)!!.from)
+    }
+
+    @Test fun `a history file teaches taste`() {
+        val file = File(app.cacheDir, "Timeline.json").apply {
+            fun visit(day: Int, lat: Double, lon: Double, type: String) = """{"startTime":"2026-06-0${day}T10:00:00.000-05:00","endTime":"2026-06-0${day}T12:00:00.000-05:00","visit":{"hierarchyLevel":0,"probability":0.9,"topCandidate":{"placeId":"x$lat","semanticType":"$type","probability":0.8,"placeLocation":{"latLng":"$lat°, $lon°"}}}}"""
+            writeText("""{"semanticSegments":[${visit(1, 41.8662, -87.6169, "UNKNOWN")},${visit(2, 41.8662, -87.6169, "UNKNOWN")},${visit(3, 41.95, -87.70, "INFERRED_HOME")}]}""")
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            await("Where to?")
+            scenario.onActivity { ViewModelProvider(it)[OutingsViewModel::class.java].apply { open(Page.History); readHistory(Uri.fromFile(file)) } }
+            await("Looked up 1 place and recognized 1")
+        }
+        val past = app.journal.past().single()
+        assertEquals("Field Museum", past.spot!!.name)
+        assertEquals(2, past.been.times)
+        assertTrue(app.journal.taste().informed)
+    }
+
+    @Test fun `tracking runs only while it is on and allowed`() = runBlocking {
+        suspend fun run() = TestListenableWorkerBuilder<TrackWorker>(app).build().doWork()
+        stand(Point(41.8781, -87.6298))
+        assertEquals(ListenableWorker.Result.success(), run())
+        app.journal.update { it.copy(tracking = true) }
+        run()
+        assertTrue("not without permission", app.journal.fixes().isEmpty())
+        allow(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        run()
+        assertEquals(41.8781, app.journal.fixes().single().at.latitude, 1e-6)
+        assertTrue("nothing is sent", asked.isEmpty())
+    }
+
+    private val today: LocalDate get() = LocalDate.now()
+}

@@ -72,19 +72,28 @@ object Timeline {
     private fun valid(p: Point) = p.latitude in -90.0..90.0 && p.longitude in -180.0..180.0
     private fun time(e: JsonElement?): Instant? = e.text()?.let { s -> runCatching { OffsetDateTime.parse(s).toInstant() }.getOrNull() }
 
+    /** Closer than this to home, in kilometers, is left out entirely. */
+    const val NEAR_HOME = 0.15
+    /** Further than this from home, in kilometers, counts as a trip. */
+    const val AWAY = 80.0
+
+    /** The middle of whichever spot was called home most often. */
+    fun home(points: List<Point>): Point? = points.groupBy { Point(Math.round(it.latitude * 200) / 200.0, Math.round(it.longitude * 200) / 200.0) }.values.maxByOrNull { it.size }
+        ?.let { c -> Point(c.map { it.latitude }.average(), c.map { it.longitude }.average()) }
+
     /** Adds up stays at the same place: the same Google place, or within 60 meters where there is no place ID. */
     fun gather(visits: List<Visit>, homes: List<Point> = emptyList()): List<Been> {
-        val home = homes.groupingBy { Point(Math.round(it.latitude * 100) / 100.0, Math.round(it.longitude * 100) / 100.0) }.eachCount().maxByOrNull { it.value }?.key
+        val home = home(homes)
         val byPlace = visits.filter { it.placeId != null }.groupBy { it.placeId!! }.values.toMutableList()
         val loose = mutableListOf<MutableList<Visit>>()
         for (v in visits.filter { it.placeId == null }.sortedBy { it.start }) {
             (loose.firstOrNull { it.first().at.to(v.at) < 0.06 } ?: mutableListOf<Visit>().also(loose::add)) += v
         }
-        return (byPlace + loose).map { stays ->
+        return (byPlace + loose).filter { stays -> home == null || home.to(stays.first().at) > NEAR_HOME }.map { stays ->
             val at = stays.first().at
             Been(
                 at, stays.size, stays.maxOf { it.start.epochSecond }, stays.first().placeId, stays.firstNotNullOfOrNull { it.name },
-                away = home != null && home.to(at) > 80,
+                away = home != null && home.to(at) > AWAY,
             )
         }.sortedByDescending { it.last }
     }

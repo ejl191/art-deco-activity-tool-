@@ -97,7 +97,7 @@ class Planner(
     }
 
     /** Walks through the day, or gives null if something would be shut or the day would run over. */
-    private fun time(day: Day, nodes: List<Node>): Timed? {
+    private fun time(day: Day, nodes: List<Node>, hold: Map<Node, Int> = emptyMap()): Timed? {
         var clock = day.start
         var here = base
         var travelled = 0.0
@@ -107,7 +107,7 @@ class Planner(
             val to = n.spot?.at
             val km = if (here != null && to != null) here.to(to) else 0.0
             val trip = if (here != null && to != null) choices.travel.minutes(km) else 0
-            val arrive = clock + (if (i == 0) 0 else choices.pace.pause) + trip
+            val arrive = maxOf(clock + (if (i == 0) 0 else choices.pace.pause) + trip, hold[n] ?: 0)
             val span = n.spans.firstOrNull { maxOf(arrive, it.from) + n.minutes <= it.to } ?: return null
             val begin = maxOf(arrive, span.from).let { if (n.spot?.showing != null) it else ceil(it / 5.0).toInt() * 5 }
             if (begin + n.minutes > span.to + 5) return null // Rounding may cost a few minutes.
@@ -164,7 +164,7 @@ class Planner(
         if (choices.fill) fill(all, more.filter { c -> c.spot.kind.group != Group.EAT && c.spot.showing == null && wanted.none { it.id == c.spot.id } })
         val eaten = feed(all, food, more.filter { it.spot.kind.group == Group.EAT && it.spot.id !in wanted.map(Spot::id) }, fits)
         food.filter { it.id !in eaten }.forEach { left += LeftOut(it, why(it, false)) }
-        return Itinerary(all.map { d -> DayPlan("${d.date}", time(d, d.nodes)?.stops.orEmpty(), d.weather) }, left, choices.travel)
+        return Itinerary(all.map { d -> DayPlan("${d.date}", settle(d), d.weather) }, left, choices.travel)
     }
 
     private fun why(s: Spot, full: Boolean): String = when {
@@ -227,6 +227,16 @@ class Planner(
             }
         }
         return used
+    }
+
+    /** Meals may start early while a day is being filled. Once it is, each moves back as close to its chosen time as the rest allows. */
+    private fun settle(day: Day): List<Stop> {
+        var hold = emptyMap<Node, Int>()
+        for (n in day.nodes) {
+            val at = choices.meals[n.meal ?: continue] ?: continue
+            hold = (at downTo at - 45 step 15).map { hold + (n to it) }.firstOrNull { time(day, day.nodes, it) != null } ?: hold
+        }
+        return time(day, day.nodes, hold)?.stops.orEmpty()
     }
 
     companion object {

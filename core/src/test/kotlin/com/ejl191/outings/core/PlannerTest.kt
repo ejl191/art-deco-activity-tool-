@@ -50,6 +50,14 @@ class PlannerTest {
         }
     }
 
+    @Test fun `meals keep to their time unless something needs them earlier`() {
+        val morning = spot("Museum", Kind.MUSEUM, 0.2, 0.0, "Mo-Su 09:30-17:00")
+        val choices = PlanChoices(fill = false)
+        fun lunch(more: List<Spot>) = Planner(choices, listOf(monday)).plan(listOf(morning) + more, emptyList()).also { check(it, choices) }.days[0].stops.first { it.meal == Meal.LUNCH }.start
+        assertEquals(12 * 60 + 30, lunch(emptyList()))
+        assertTrue(lunch(listOf(spot("Matinee", Kind.THEATER, 0.3, 0.0).copy(showing = Showing("$monday", "13:15")))) < 12 * 60 + 15)
+    }
+
     @Test fun `opening days decide which day`() {
         val shutMonday = spot("Museum", Kind.MUSEUM, 0.5, 0.0, "Tu-Su 10:00-17:00")
         val onlyMonday = spot("Market", Kind.MARKET, 0.5, 0.5, "Mo 09:00-12:00")
