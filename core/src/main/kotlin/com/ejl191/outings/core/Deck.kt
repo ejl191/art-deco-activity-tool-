@@ -64,13 +64,13 @@ object Deck {
             (if (Source.ATLAS in s.sources) 0.12 else 0.0) + (if (Source.WIKIVOYAGE in s.sources) 0.12 else 0.0) +
             (if (s.photo != null || s.about != null) 0.05 else 0.0) - 0.3 * (away / reach.coerceAtLeast(1.0)).coerceAtMost(1.5)
 
-    /** Keeps the same kind of place from coming up over and over. */
+    /** Keeps the same kind of place from coming up over and over, and on a wide search the places close by from hiding those farther out. */
     private fun vary(cards: List<Card>, limit: Int): List<Card> {
         val left = cards.take(400).toMutableList()
         val out = mutableListOf<Card>()
         while (left.isNotEmpty() && out.size < limit) {
             val recent = out.takeLast(4)
-            val next = left.maxBy { c -> c.score - 0.22 * recent.count { it.spot.kind == c.spot.kind } - 0.08 * recent.count { it.spot.kind.group == c.spot.kind.group } }
+            val next = left.maxBy { c -> c.score - 0.22 * recent.count { it.spot.kind == c.spot.kind } - 0.08 * recent.count { it.spot.kind.group == c.spot.kind.group } - 0.08 * recent.count { it.distance > EVERYTHING == c.distance > EVERYTHING } }
             left.remove(next)
             out += next
         }

@@ -1,6 +1,7 @@
 package com.ejl191.outings.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
@@ -30,49 +31,73 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null, 
     val ticketmaster = Ticketmaster(http, at)
     val meteo = OpenMeteo(http, at)
 
-    /** [spend] is asked before Google searches are used, with how many, and may refuse to stay inside the free allowance. */
-    fun find(trip: Trip, keys: Keys, today: LocalDate, zone: ZoneId, only: Set<Source>? = null, spend: suspend (Int) -> Boolean = { true }): Flow<Found> = channelFlow {
+    /**
+     * [spend] is asked before Google searches are used, with how many, and may refuse to stay inside the free allowance.
+     * [known] is what was found before, when only some sources are asked again.
+     */
+    fun find(trip: Trip, keys: Keys, today: LocalDate, zone: ZoneId, only: Set<Source>? = null, known: List<Spot> = emptyList(), spend: suspend (Int) -> Boolean = { true }): Flow<Found> = channelFlow {
         val center = trip.area.at
         val km = trip.reach
         val days = trip.days(today)
         // Each may pass on part of its answer before the whole.
         val jobs = buildMap<Source, suspend (suspend (List<Spot>) -> Unit) -> List<Spot>> {
-            put(Source.OSM) { so -> osm.around(center, km, so) }
-            put(Source.WIKIPEDIA) { wikipedia.around(center, km) }
-            put(Source.WIKIVOYAGE) { wikivoyage.around(center, km) }
+            put(Source.OSM) { so -> osm.around(center, minOf(km, EVERYTHING), so) }
+            put(Source.WIKIPEDIA) { so -> wikipedia.around(center, km, so) }
+            put(Source.WIKIVOYAGE) { so -> wikivoyage.around(center, km, so) }
             put(Source.ATLAS) { atlas.around(center, km) }
-            keys.google?.let { key -> put(Source.GOOGLE) { google(key, center, km, spend) } }
+            keys.google?.let { key -> put(Source.GOOGLE) { google(key, center, minOf(km, GooglePlaces.FARTHEST), spend) } }
             keys.ticketmaster?.takeIf { days.isNotEmpty() }?.let { key -> put(Source.TICKETMASTER) { ticketmaster.around(key, center, km, days.first(), days.last(), zone) } }
         }.filterKeys { only == null || it in only }
         val lock = Mutex()
         val answers = mutableMapOf<Source, List<Spot>>()
         val problems = mutableMapOf<Source, String>()
-        val waiting = jobs.keys.toMutableSet()
+        // Far places come from the guides first. The map is then asked about just those, for their hours.
+        val far = km > EVERYTHING && jobs.keys.any { it == Source.OSM || it in GUIDES }
+        val waiting = (if (far) jobs.keys + Source.OSM else jobs.keys).toMutableSet()
         fun now() = Found(Merge.all(Source.entries.mapNotNull { answers[it] }), waiting.toSet(), problems.toMap(), System.currentTimeMillis() / 1000)
         send(Found(waiting = waiting.toSet()))
-        for ((source, job) in jobs) launch {
-            val result = try {
-                Result.success(job { part -> lock.withLock { answers[source] = part; send(now()) } })
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IOException) {
-                Result.failure(e)
-            }
-            lock.withLock {
-                result.onSuccess { answers[source] = it }.onFailure { problems[source] = explain(source, it) }
-                waiting -= source
-                send(now())
+        coroutineScope {
+            for ((source, job) in jobs) launch {
+                val result = try {
+                    Result.success(job { part -> lock.withLock { answers[source] = part; send(now()) } })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    Result.failure(e)
+                }
+                lock.withLock {
+                    result.onSuccess { answers[source] = it }.onFailure { problems[source] = explain(source, it) }
+                    if (!far || source != Source.OSM) waiting -= source
+                    send(now())
+                }
             }
         }
+        if (!far) return@channelFlow
+        val (mapped, guides) = (answers.values.flatten() + known).partition { Source.OSM in it.sources }
+        val done = mapped.mapNotNull { it.item }.toSet()
+        val ask = guides.filter { center.to(it.at) > EVERYTHING && it.item != null && it.item !in done }.sortedByDescending { it.fame }.distinctBy { it.item }.take(MOST_FAR)
+        try {
+            answers[Source.OSM] = answers[Source.OSM].orEmpty() + osm.known(ask).filter { center.to(it.at) <= km }
+        } catch (e: IOException) {
+            problems.getOrPut(Source.OSM) { explain(Source.OSM, e) }
+        }
+        waiting -= Source.OSM
+        send(now())
     }
 
+    /** The last full answer from Google. Every reach beyond what it can cover gets the same one, so it is not paid for again. */
+    @Volatile private var paid: Pair<List<Any>, List<Spot>>? = null
+
     private suspend fun google(key: String, center: Point, km: Double, spend: suspend (Int) -> Boolean): List<Spot> {
+        val ask = listOf(key, center, km)
+        paid?.takeIf { km >= GooglePlaces.FARTHEST && it.first == ask }?.let { return it.second }
         if (!spend(google.cost)) throw IOException("this month's free searches are used up")
         var problem: IOException? = null
         val spots = google.groups.flatMap { g ->
             try { google.around(key, center, km, g) } catch (e: IOException) { if (e is HttpException && e.code in setOf(401, 403)) throw e; problem = e; emptyList() }
         }
         if (spots.isEmpty()) problem?.let { throw it }
+        if (problem == null) paid = ask to spots
         return spots
     }
 
@@ -106,6 +131,8 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null, 
     companion object {
         /** The one problem that is likely to be gone in a minute. */
         const val BUSY = "is busy"
+        private val GUIDES = setOf(Source.WIKIPEDIA, Source.WIKIVOYAGE, Source.ATLAS)
+        private const val MOST_FAR = 60
 
         /** Large places are mapped by their middle, which can be a walk from where someone stood. */
         private val roomy = mapOf(Kind.PARK to 0.8, Kind.GARDEN to 0.8, Kind.ZOO to 1.2, Kind.THEME_PARK to 1.5, Kind.NATURE to 5.0, Kind.BEACH to 1.5, Kind.HISTORIC to 0.3, Kind.MUSEUM to 0.12)
@@ -126,7 +153,7 @@ class Finder(http: Http, at: Endpoints = Endpoints(), app: AppIdentity? = null, 
             return when {
                 e is HttpException && e.code in setOf(400, 401, 403) && source in setOf(Source.GOOGLE, Source.TICKETMASTER) -> "did not accept the key" + (said?.let { ": ${it.take(200)}" } ?: "")
                 e is HttpException && e.code == 429 && source in setOf(Source.GOOGLE, Source.TICKETMASTER) -> "has reached a limit set for your key"
-                e is HttpException && e.code in setOf(429, 502, 503, 504) -> BUSY
+                e is OutOfTime || e is HttpException && e.code in setOf(429, 502, 503, 504) -> BUSY
                 e is HttpException -> "answered with an error (${e.code})"
                 source == Source.GOOGLE && e.message?.contains("free searches") == true -> "was skipped, because ${e.message}"
                 else -> "could not be reached"

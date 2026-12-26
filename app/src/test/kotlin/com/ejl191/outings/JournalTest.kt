@@ -50,6 +50,16 @@ class JournalTest {
         assertFalse(journal.taste().informed)
     }
 
+    @Test fun `thousands of places are kept, and ones kept by older versions still open`() {
+        val many = List(6000) { i -> f.field.copy(id = "osm:node/$i", name = "Place $i", item = "Q$i") }
+        journal.putFound(f.away, Found(many, time = 9))
+        assertEquals(6000, again().found(f.away)!!.spots.size)
+        // Version 1.0.5 and before stored plain text.
+        val text = kotlinx.serialization.json.Json.encodeToString(Found.serializer(), Found(listOf(f.money), time = 7))
+        android.database.sqlite.SQLiteDatabase.openDatabase(app.getDatabasePath("journal.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE).use { it.execSQL("UPDATE found SET json = ?", arrayOf(text)) }
+        assertEquals("Money Museum", again().found(f.away)!!.spots.single().name)
+    }
+
     @Test fun `reading the same file twice counts visits once`() {
         val been = Been(f.tap.at, 3, 100)
         journal.putBeen(listOf(been), tracked = false)

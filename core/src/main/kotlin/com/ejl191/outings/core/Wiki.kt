@@ -17,14 +17,25 @@ private suspend fun Http.wiki(url: HttpUrl): JsonElement {
     throw HttpException(503, url.host, problem.orEmpty())
 }
 
+private fun within(center: Point, km: Double) = "nearcoord:${ceil(km).toInt()}km,${Osm.coord(center.latitude)},${Osm.coord(center.longitude)}"
+private fun beyond(center: Point, km: Double) = " -" + within(center, km)
+
 /** Wikipedia: what is written about, how much, and a picture. */
 class Wikipedia(private val http: Http, private val at: Endpoints) {
     /** Articles about places to go within [km], starting with those that most others link to, which is a fair measure of fame. */
-    suspend fun around(center: Point, km: Double): List<Spot> {
+    suspend fun around(center: Point, km: Double, so: suspend (List<Spot>) -> Unit = {}): List<Spot> {
+        val near = search(center, minOf(km, EVERYTHING), "")
+        if (km <= EVERYTHING) return near
+        so(near)
+        // Farther out is a second search, so that a big city does not use up all the room. Most of what others link to out there is towns, roads and schools.
+        return (near + search(center, km, beyond(center, EVERYTHING) + CROWD.joinToString("") { " -hastemplate:\"$it\"" })).distinctBy { it.id }
+    }
+
+    private suspend fun search(center: Point, km: Double, without: String): List<Spot> {
         val answer = http.wiki(
             at.wikipedia.with(
                 "action" to "query", "format" to "json", "formatversion" to "2", "generator" to "search",
-                "gsrsearch" to "nearcoord:${ceil(km).toInt()}km,${Osm.coord(center.latitude)},${Osm.coord(center.longitude)}", "gsrsort" to "incoming_links_desc", "gsrlimit" to "500",
+                "gsrsearch" to within(center, km) + without, "gsrsort" to "incoming_links_desc", "gsrlimit" to "500",
                 // Pictures come later, for the few that are shown. Asking for them here takes many more requests.
                 "prop" to "coordinates|description|info|pageprops", "colimit" to "max", "ppprop" to "wikibase_item",
             ),
@@ -60,6 +71,12 @@ class Wikipedia(private val http: Http, private val at: Endpoints) {
     }
 
     companion object {
+        /** What nobody would drive an hour for, but is much written about. */
+        private val CROWD = listOf(
+            "Infobox settlement", "Infobox UK place", "Infobox road", "Infobox station", "Infobox airport", "Infobox school", "Infobox university", "Infobox company", "Infobox radio station", "Infobox television station",
+            "Infobox U.S. congressional district", "Infobox golf tournament", "Infobox individual golf tournament", "Infobox shopping mall", "Infobox artwork",
+        )
+
         /** Longer articles are, roughly, about better-known places. */
         internal fun fame(length: Double): Double = (0.3 + 0.7 * (ln(length.coerceAtLeast(1500.0)) - ln(1500.0)) / (ln(90_000.0) - ln(1500.0))).coerceIn(0.3, 1.0)
 
@@ -73,13 +90,16 @@ class Wikipedia(private val http: Http, private val at: Endpoints) {
 
 /** Wikivoyage: a free travel guide whose listings say why a place is worth seeing, with hours. */
 class Wikivoyage(private val http: Http, private val at: Endpoints) {
-    suspend fun around(center: Point, km: Double): List<Spot> {
-        val answer = http.wiki(
-            at.wikivoyage.with(
-                "action" to "query", "format" to "json", "formatversion" to "2", "generator" to "geosearch", "ggscoord" to "${Osm.coord(center.latitude)}|${Osm.coord(center.longitude)}",
-                "ggsradius" to "10000", "ggslimit" to "12", "prop" to "revisions", "rvprop" to "content", "rvslots" to "main",
-            ),
-        )
+    suspend fun around(center: Point, km: Double, so: suspend (List<Spot>) -> Unit = {}): List<Spot> {
+        val near = read(center, km, "generator" to "geosearch", "ggscoord" to "${Osm.coord(center.latitude)}|${Osm.coord(center.longitude)}", "ggsradius" to "10000", "ggslimit" to "12")
+        if (km <= EVERYTHING) return near
+        so(near)
+        // The best-known towns and parks farther out.
+        return (near + read(center, km, "generator" to "search", "gsrsearch" to within(center, km) + beyond(center, 10.0), "gsrsort" to "incoming_links_desc", "gsrlimit" to "12")).distinctBy { it.id }
+    }
+
+    private suspend fun read(center: Point, km: Double, vararg which: Pair<String, String>): List<Spot> {
+        val answer = http.wiki(at.wikivoyage.with("action" to "query", "format" to "json", "formatversion" to "2", *which, "prop" to "revisions", "rvprop" to "content", "rvslots" to "main"))
         return answer["query"]["pages"].list().flatMap { p -> listings(p["revisions"].list().firstOrNull()["slots"]["main"]["content"].text().orEmpty(), p["pageid"].text().orEmpty()) }
             .filter { center.to(it.at) <= km }
     }
@@ -144,15 +164,18 @@ class Wikivoyage(private val http: Http, private val at: Endpoints) {
 /** Finds which places near a point have an Atlas Obscura page, from Wikidata, which keeps the page name for about 12,000 of them. */
 class Atlas(private val http: Http, private val at: Endpoints) {
     suspend fun around(center: Point, km: Double): List<Spot> {
+        val middle = "\"Point(${Osm.coord(center.longitude)} ${Osm.coord(center.latitude)})\"^^geo:wktLiteral"
+        // Close by, it is quicker to start from what is near. Over a wide area, it is quicker to start from the list of pages.
+        val place = if (km <= EVERYTHING) "SERVICE wikibase:around { ?item wdt:P625 ?where . bd:serviceParam wikibase:center $middle ; wikibase:radius \"$km\" . } ?item wdt:P7772 ?atlas ."
+        else "?item wdt:P7772 ?atlas ; wdt:P625 ?where . FILTER(geof:distance(?where, $middle) <= $km)"
         val query = """
             SELECT ?item ?itemLabel ?itemDescription ?atlas ?where ?article WHERE {
-              SERVICE wikibase:around { ?item wdt:P625 ?where . bd:serviceParam wikibase:center "Point(${Osm.coord(center.longitude)} ${Osm.coord(center.latitude)})"^^geo:wktLiteral ; wikibase:radius "$km" . }
-              ?item wdt:P7772 ?atlas .
+              $place
               FILTER NOT EXISTS { ?item wdt:P576 ?gone }
               FILTER NOT EXISTS { ?item wdt:P3999 ?shut }
               OPTIONAL { ?article schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
               SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul" }
-            } LIMIT 400
+            } LIMIT 1000
         """.trimIndent()
         return http.json(at.wikidata.with("query" to query, "format" to "json"))["results"]["bindings"].list().mapNotNull { r ->
             fun value(key: String) = r[key]["value"].text()

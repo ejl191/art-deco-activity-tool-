@@ -13,8 +13,9 @@ enum class Travel(val label: String, private val speed: Double, private val extr
     fun minutes(km: Double): Int {
         val road = km * 1.3
         val onFoot = road / 4.8 * 60
-        val pace = if (this == DRIVE && road > 15) 60.0 else speed
-        val ride = if (this == WALK) onFoot else if (this == DRIVE && road > 15) 30 + (road - 15) / pace * 60 + extra else road / speed * 60 + extra
+        // Town streets, then main roads, then highways.
+        val drive = minOf(road, 15.0) / 30 * 60 + (minOf(road, 40.0) - 15).coerceAtLeast(0.0) / 60 * 60 + (road - 40).coerceAtLeast(0.0) / 95 * 60
+        val ride = when (this) { WALK -> onFoot; DRIVE -> drive + extra; else -> road / speed * 60 + extra }
         return ceil(if (onFoot <= 10) onFoot else ride).toInt()
     }
 }
@@ -171,6 +172,7 @@ class Planner(
         s.showing != null && s.showing.day !in days -> "Not on during your dates"
         days.all { Opening.of(s, it) == Opening.Closed } -> "Closed on your dates"
         full -> "No room left. Add a day or choose a fuller pace"
+        choices.travel != Travel.DRIVE && base != null && choices.travel.minutes(base.to(s.at)) > TOO_FAR -> "Too far to reach without driving"
         else -> "Did not fit around the rest"
     }
 
@@ -210,12 +212,15 @@ class Planner(
             val slot = day.nodes[i]
             val near = listOfNotNull(day.nodes.take(i).lastOrNull { it.spot != null }?.spot?.at ?: base, day.nodes.drop(i + 1).firstOrNull { it.spot != null }?.spot?.at)
             fun detour(s: Spot) = near.sumOf { choices.travel.minutes(it.to(s.at)) }.toDouble()
+            val direct = if (near.size == 2) choices.travel.minutes(near[0].to(near[1])) else 0
             val open = (liked.map { it to 2.0 } + more.map { it.spot to it.score }).filter { (s, _) -> s.kind in meal.kinds && s.id !in used }.mapNotNull { (s, score) ->
                 val n = node(s, day.date) ?: return@mapNotNull null
                 // Both the meal's hours and the kitchen's have to suit.
                 val spans = n.spans.map { Span(maxOf(it.from, slot.spans[0].from), minOf(it.to, slot.spans[0].to + 20)) }.filter { it.to - it.from >= meal.minutes }
-                if (spans.isEmpty()) null
-                else Node(s, meal, meal.minutes, spans, n.confirmed, suggested = liked.none { it.id == s.id }) to score + 0.5 * fits(s) - detour(s) / 25 - (if (n.confirmed) 0.0 else 0.4) - (if (s.kind == meal.kinds.first()) 0.0 else 0.3)
+                val asked = liked.any { it.id == s.id }
+                // Better to eat wherever suits than to go far out of the way for somewhere nobody chose.
+                if (spans.isEmpty() || !asked && near.isNotEmpty() && detour(s) - direct > FAR_TO_EAT) null
+                else Node(s, meal, meal.minutes, spans, n.confirmed, suggested = !asked) to score + 0.5 * fits(s) - detour(s) / 25 - (if (n.confirmed) 0.0 else 0.4) - (if (s.kind == meal.kinds.first()) 0.0 else 0.3)
             }.sortedByDescending { it.second }
             for ((n, _) in open.take(15)) {
                 // Eating a stop earlier or later is fine if that is what fits.
@@ -240,6 +245,11 @@ class Planner(
     }
 
     companion object {
+        /** The most minutes out of the way to a suggested meal. */
+        private const val FAR_TO_EAT = 45
+        /** Longer than this many minutes one way is not a day out. */
+        private const val TOO_FAR = 180
+
         /** "9:30 AM" */
         fun clock(minute: Int, twentyFour: Boolean = false): String {
             val m = Math.floorMod(minute, Hours.DAY)

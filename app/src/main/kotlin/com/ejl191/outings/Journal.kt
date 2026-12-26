@@ -11,7 +11,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.time.Instant
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import java.util.Locale
 
 @Serializable
@@ -79,13 +82,13 @@ class Journal(context: Context) {
 
     /** What was found for a trip, kept so that it opens at once and works offline. */
     fun putFound(trip: Trip, found: Found) = quietly {
-        put("found", "trip" to trip.id, "at" to json.encodeToString(trip.area.at), "reach" to trip.reach, "json" to json.encodeToString(found.copy(waiting = emptySet(), spots = found.spots.filter { it.showing == null && it.sources != setOf(Source.GOOGLE) }.map { it.forKeeping() })))
+        put("found", "trip" to trip.id, "at" to json.encodeToString(trip.area.at), "reach" to trip.reach, "json" to pack(json.encodeToString(found.copy(waiting = emptySet(), spots = found.spots.filter { it.showing == null && it.sources != setOf(Source.GOOGLE) }.map { it.forKeeping() }))))
         db.delete("found", "trip NOT IN (SELECT trip FROM found ORDER BY rowid DESC LIMIT 12)", null)
     }
 
     fun found(trip: Trip): Found? = first("SELECT json, at, reach FROM found WHERE trip = ?", trip.id) { c ->
         val near = decode<Point>(c.getString(1))?.let { it.to(trip.area.at) < 0.8 } == true
-        if (near && c.getDouble(2) == trip.reach) decode<Found>(c.getString(0)) else null
+        if (near && c.getDouble(2) == trip.reach) decode<Found>(if (c.getType(0) == Cursor.FIELD_TYPE_BLOB) unpack(c.getBlob(0)) else c.getString(0)) else null
     }
 
     fun putPlan(trip: String, plan: Itinerary) = save { put("plan", "trip" to trip, "json" to json.encodeToString(plan.keep())) }
@@ -155,12 +158,16 @@ class Journal(context: Context) {
         }
     }
 
+    /** Android cannot read a row of more than about 2 MB, which thousands of places would pass. */
+    private fun pack(s: String): ByteArray = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(s.toByteArray()) } }.toByteArray()
+    private fun unpack(b: ByteArray): String = GZIPInputStream(b.inputStream()).use { it.readBytes().decodeToString() }
+
     private inline fun <reified T> decode(s: String): T? = runCatching { json.decodeFromString<T>(s) }.getOrNull()
 
     private fun put(table: String, vararg values: Pair<String, Any?>) {
         val row = ContentValues().apply {
             for ((k, v) in values) when (v) {
-                is String -> put(k, v); is Double -> put(k, v); is Int -> put(k, v); is Long -> put(k, v)
+                is String -> put(k, v); is Double -> put(k, v); is Int -> put(k, v); is Long -> put(k, v); is ByteArray -> put(k, v)
                 else -> error("Unsupported value for $k")
             }
         }

@@ -147,7 +147,7 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
         val key = "${trip.id} ${trip.area.at} ${trip.reach}"
         val spend: suspend (Int) -> Boolean = { n -> withContext(io) { keyring.spend(n) } }
         val others = if (only == null) emptyMap() else known?.problems.orEmpty().filterKeys { it !in only }
-        outings.finder.find(trip, if (paidFor == key && !again) keys.value.copy(google = null) else keys.value, now(trip).toLocalDate(), zone(trip), only, spend).collect { f ->
+        outings.finder.find(trip, if (paidFor == key && !again) keys.value.copy(google = null) else keys.value, now(trip).toLocalDate(), zone(trip), only, known?.spots.orEmpty(), spend).collect { f ->
             if (f.waiting.isEmpty() && f.time == 0L) return@collect // Nothing to ask for.
             // Until everything has answered, what was known fills the gaps.
             val old = if (only != null || f.waiting.isNotEmpty() || f.problems.isNotEmpty()) known?.spots.orEmpty() else emptyList()
@@ -287,7 +287,8 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
                     val more = Deck.order(found.value.spots, taste, t, now, answered + out, setOf(Group.SEE, Group.DO), 90) + Deck.order(found.value.spots, taste, t, now, answered + out, setOf(Group.EAT), 200)
                     // Leave a few minutes to get out of the door.
                     val soon = if (days.first() == now.toLocalDate()) mapOf(days.first() to (now.hour * 60 + now.minute + 14) / 15 * 15) else emptyMap()
-                    Planner(settings.value.plan, days, weather.value, t.area.at.takeIf { _ -> t.here }, soon).plan(wanted, more, taste::fit)
+                    // Close by, it hardly matters where a day begins. For a day trip the drive out does.
+                    Planner(settings.value.plan, days, weather.value, t.area.at.takeIf { _ -> t.here || t.reach > EVERYTHING }, soon).plan(wanted, more, taste::fit)
                 }
                 withContext(io) { journal.putPlan(t.id, built) }
             } finally {

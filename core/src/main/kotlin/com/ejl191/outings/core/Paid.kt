@@ -29,7 +29,7 @@ class GooglePlaces(private val http: Http, private val at: Endpoints, private va
             put("maxResultCount", 20)
             put("rankPreference", "POPULARITY")
             put("languageCode", "en")
-            putJsonObject("locationRestriction") { putJsonObject("circle") { putJsonObject("center") { put("latitude", center.latitude); put("longitude", center.longitude) }; put("radius", (km * 1000).coerceAtMost(50_000.0)) } }
+            putJsonObject("locationRestriction") { putJsonObject("circle") { putJsonObject("center") { put("latitude", center.latitude); put("longitude", center.longitude) }; put("radius", minOf(km, FARTHEST) * 1000) } }
         }
         return http.post(at.google.newBuilder().addPathSegment("places:searchNearby").build(), body, headers(key, FIELDS.joinToString(",") { "places.$it" }))["places"].list().mapNotNull(::spot)
     }
@@ -61,6 +61,9 @@ class GooglePlaces(private val http: Http, private val at: Endpoints, private va
     }
 
     companion object {
+        /** Google searches no farther out than this many kilometers. */
+        const val FARTHEST = 50.0
+
         private val FIELDS = listOf("id", "displayName", "location", "types", "primaryType", "businessStatus", "rating", "userRatingCount", "regularOpeningHours", "priceLevel", "websiteUri", "shortFormattedAddress")
         private val DAYS = listOf("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa")
 
@@ -100,7 +103,7 @@ class Ticketmaster(private val http: Http, private val at: Endpoints) {
         val stamp = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
         val answer = http.json(
             at.ticketmaster.with(
-                "apikey" to key, "latlong" to "${Osm.coord(center.latitude)},${Osm.coord(center.longitude)}", "radius" to "${km.toInt().coerceIn(5, 100)}", "unit" to "km", "size" to "150", "sort" to "relevance,desc", "locale" to "*",
+                "apikey" to key, "latlong" to "${Osm.coord(center.latitude)},${Osm.coord(center.longitude)}", "radius" to "${km.toInt().coerceIn(5, 200)}", "unit" to "km", "size" to "150", "sort" to "relevance,desc", "locale" to "*",
                 "startDateTime" to from.atStartOfDay(zone).withZoneSameInstant(ZoneOffset.UTC).format(stamp), "endDateTime" to to.plusDays(1).atStartOfDay(zone).withZoneSameInstant(ZoneOffset.UTC).format(stamp),
             ),
         )

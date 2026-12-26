@@ -92,7 +92,7 @@ The app shows Google's own message below the suggestion card and on the keys scr
 
 ### What it costs
 
-Ratings and hours are in Google's Enterprise tier. That includes 1,000 Nearby Search requests a month, then costs $35 per 1,000. Looking at a new area uses 6. Google can change this, so check the [current price list](https://developers.google.com/maps/billing-and-pricing/pricing).
+Ratings and hours are in Google's Enterprise tier. That includes 1,000 Nearby Search requests a month, then costs $35 per 1,000. Looking at a new area, or at another distance, uses 6. Distances over 30 miles all share one answer, because Google looks no farther than that. Google can change this, so check the [current price list](https://developers.google.com/maps/billing-and-pricing/pricing).
 
 Google does not allow apps to store its ratings and hours. The app asks again each time it is reopened, which uses another 6.
 

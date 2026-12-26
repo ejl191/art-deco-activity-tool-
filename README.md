@@ -11,6 +11,15 @@ Suggests things to see, do and visit, one card at a time, and learns what you en
 | Plan | An optional itinerary built around opening hours, distance and meals |
 | Settings | Tastes, history, extra sources, units, colors |
 
+### How far it looks
+
+Choose 1, 3, 6, 15, 30, 50, 75 or 100 miles (2 to 160 km) when you pick a place.
+
+- Up to 15 miles it looks for everything: small galleries and parks as well as the famous places. If the map servers cannot get through that much around a big city, small places come from the nearest 6 miles.
+- Beyond 15 miles it keeps to places that somebody has written about, so a day trip is worth the drive. Nearly a third of the suggestions are farther out.
+- Places to eat come mostly from the nearest 2 to 3 miles. A Google Places key widens that to 30 miles, the farthest Google allows.
+- Events, with a Ticketmaster key, cover the whole distance.
+
 ### The three answers
 
 | Answer | What happens |

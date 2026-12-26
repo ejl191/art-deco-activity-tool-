@@ -90,6 +90,13 @@ class TasteTest {
         assertTrue("$first", first.count { it == Kind.PARK } >= 2)
     }
 
+    @Test fun `a wide search shows day trips among all there is close by`() {
+        val near = (1..80).map { spot("Near $it", Kind.entries[it % 9], fame = 0.8) }
+        val far = (1..20).map { spot("Far $it", Kind.entries[it % 9], fame = 0.8, at = Point(42.9, -87.9)) }
+        fun away(reach: Double) = Deck.order(near + far, Taste(emptyList()), trip().copy(reach = reach), LocalDateTime.parse("2026-12-20T09:00")).take(20).count { it.distance > EVERYTHING }
+        assertTrue("${away(161.0)}", away(161.0) in 3..12)
+    }
+
     @Test fun `every detail reads as words`() {
         assertEquals("Thai restaurants", Details.phrase("thai", Kind.RESTAURANT))
         assertEquals("castles", Details.phrase("castle", Kind.HISTORIC))

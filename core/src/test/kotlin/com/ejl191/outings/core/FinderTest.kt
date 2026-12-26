@@ -3,6 +3,7 @@ package com.ejl191.outings.core
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -111,6 +112,58 @@ class FinderTest {
         assertEquals(mapOf(Source.WIKIPEDIA to "is busy"), find().problems)
     }
 
+    @Test fun `a hundred miles brings in well-known places, with their hours`() {
+        val near = answers["/osm1"]!!
+        var busy = true
+        answers["/osm1"] = {
+            val q = java.net.URLDecoder.decode(bodies["/osm1"]!!, "UTF-8")
+            if ("""nwr(around:500,41.31890,-88.99370)["wikidata"="Q760"]""" !in q) near()
+            else if (busy) MockResponse().setResponseCode(504)
+            else MockResponse().setBody("""{"elements":[{"type":"way","id":76,"center":{"lat":41.3189,"lon":-88.9937},"tags":{"name":"Starved Rock State Park","leisure":"nature_reserve","wikidata":"Q760","opening_hours":"Mo-Su 07:00-22:00"}}]}""")
+        }
+        answers["/osm2"] = code(504)
+        answers["/wikipedia"] = ok("""{"query":{"pages":[
+            {"pageid":20,"title":"Starved Rock State Park","coordinates":[{"lat":41.3189,"lon":-88.9937}],"description":"State park in Illinois","length":40000,"pageprops":{"wikibase_item":"Q760"}},
+            {"pageid":21,"title":"Gateway Arch","coordinates":[{"lat":38.6247,"lon":-90.1848}],"description":"Monument in St. Louis","length":60000,"pageprops":{"wikibase_item":"Q761"}}]}}""")
+        val wide = trip.copy(reach = 161.0)
+        val steps = runBlocking { finder.find(wide, Keys(ticketmaster = "k"), today, zone).toList() }
+        val first = steps.last()
+        val rock = first.spots.single { it.name == "Starved Rock State Park" }
+        assertNull(rock.hours)
+        assertEquals("the map has not finished until it was asked about far places", Finder.BUSY, first.problems[Source.OSM])
+        assertTrue(first.waiting.isEmpty() && steps.dropLast(1).all { Source.OSM in it.waiting })
+        assertFalse("beyond reach", first.spots.any { it.name == "Gateway Arch" })
+
+        val searches = asked.filter { it.requestUrl!!.encodedPath == "/wikipedia" }.map { it.requestUrl!!.queryParameter("gsrsearch")!! }
+        assertEquals(listOf("nearcoord:25km", "nearcoord:161km"), searches.map { it.substringBefore(',') })
+        assertTrue("a big city would use up all the room", "-nearcoord:25km," in searches[1])
+        assertEquals("other towns have guides too", 2, asked.count { it.requestUrl!!.encodedPath == "/voyage" })
+        assertTrue("towns would crowd out the rest", "-hastemplate:\"Infobox settlement\"" in searches[1] && "hastemplate" !in searches[0])
+        assertTrue("geof:distance" in asked.first { it.requestUrl!!.encodedPath == "/wikidata" }.requestUrl!!.queryParameter("query")!!)
+        assertEquals("161", asked.first { it.requestUrl!!.encodedPath == "/tm" }.requestUrl!!.queryParameter("radius"))
+
+        busy = false
+        asked.clear()
+        val again = runBlocking { finder.find(wide, Keys(), today, zone, only = setOf(Source.OSM), known = first.spots).last() }
+        assertEquals(emptyMap<Source, String>(), again.problems)
+        assertEquals("only what was missing is asked for", 1, asked.size)
+        assertEquals("Mo-Su 07:00-22:00", Merge.all(listOf(first.spots, again.spots)).single { it.name == "Starved Rock State Park" }.hours)
+    }
+
+    @Test fun `a map search that is too much is made closer in, once`() {
+        val good = answers["/osm1"]!!
+        val wide = "[bbox:41.65518,"
+        answers["/osm1"] = { if (wide in java.net.URLDecoder.decode(bodies["/osm1"]!!, "UTF-8")) MockResponse().setBody("""{"elements":[],"remark":"runtime error: Query timed out"}""") else good() }
+        answers["/osm2"] = code(504)
+        val found = runBlocking { finder.find(trip.copy(reach = 25.0), Keys(), today, zone, only = setOf(Source.OSM)).last() }
+        assertEquals(emptyMap<Source, String>(), found.problems)
+        assertTrue(found.spots.any { "Field Museum" in it.name })
+        assertEquals("one try at the full width on each server, then three parts closer in", 5, asked.size)
+        asked.clear()
+        runBlocking { finder.find(trip.copy(reach = 25.0), Keys(), today, zone, only = setOf(Source.OSM)).last() }
+        assertEquals("already answered", 0, asked.size)
+    }
+
     @Test fun `a busy map server is passed over for the next`() {
         val good = answers["/osm1"]!!
         answers["/osm1"] = ok("""{"elements":[],"remark":"runtime error: Query timed out"}"""); answers["/osm2"] = good
@@ -172,6 +225,20 @@ class FinderTest {
         val kept = field.forKeeping()
         assertNull(kept.rating); assertNull(kept.hours); assertEquals("ChIJ1", kept.googleId)
         assertEquals("Google was skipped, because this month's free searches are used up", "Google " + find(Keys(google = "secret")) { false }.problems[Source.GOOGLE])
+    }
+
+    @Test fun `looking farther than Google can does not cost more`() {
+        answers["/google/"] = ok("""{"places":[{"id":"ChIJ1","displayName":{"text":"Field Museum"},"location":{"latitude":41.8662,"longitude":-87.6170},"types":["museum"],"primaryType":"museum","rating":4.7}]}""")
+        var spent = 0
+        for (reach in listOf(50.0, 81.0, 161.0)) {
+            val found = runBlocking { finder.find(trip.copy(reach = reach), Keys(google = "k"), today, zone, only = setOf(Source.GOOGLE)) { spent += it; true }.last() }
+            assertEquals(4.7, found.spots.single().rating!!, 0.0)
+        }
+        assertEquals(6, spent)
+        assertEquals("50000.0", Json.parseToJsonElement(bodies["/google/places:searchNearby"]!!)["locationRestriction"]["circle"]["radius"].text())
+        // Somewhere else is a new search.
+        runBlocking { finder.find(trip.copy(reach = 81.0, area = trip.area.copy(at = Point(43.04, -87.91))), Keys(google = "k"), today, zone, only = setOf(Source.GOOGLE)) { spent += it; true }.last() }
+        assertEquals(12, spent)
     }
 
     @Test fun `a refused key says why`() {

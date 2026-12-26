@@ -163,20 +163,34 @@ internal object Sorting {
     }?.let { f -> if ("deco" in text.lowercase()) Found(f.kind, *(f.details + "art deco").toTypedArray()) else f }
 }
 
+/** Up to this many kilometers everything is searched for. Farther out there is too much of it, so only places somebody has written about are. */
+const val EVERYTHING = 25.0
+
+/** A map server gave up partway through a search. */
+internal class OutOfTime(message: String) : IOException(message)
+
 /** OpenStreetMap, through its Overpass search service. Volunteers run it, so a busy server is passed over for the next, and asked again later. */
 class Osm(private val http: Http, private val at: Endpoints, /** Busy servers say to come back in ten seconds. */ private val rest: Long = 10_000) {
     private val answered: MutableMap<String, List<Spot>> = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, List<Spot>>() {
-        override fun removeEldestEntry(eldest: Map.Entry<String, List<Spot>>) = size > 6
+        override fun removeEldestEntry(eldest: Map.Entry<String, List<Spot>>) = size > 8
     })
 
     /** Asks in three light parts, because one large search is often turned away. [so] is given what has been found after each. */
     suspend fun around(center: Point, km: Double, so: suspend (List<Spot>) -> Unit = {}): List<Spot> {
         val found = mutableListOf<Spot>()
         var problem: IOException? = null
-        for (query in queries(center, km)) {
+        var reach = km
+        for ((i, query) in queries(center, km).withIndex()) {
             try {
-                // Parts that were answered are not asked for again when the whole is tried once more.
-                val part = answered[query] ?: search(query).also { answered[query] = it }
+                val part = try {
+                    ask(if (reach < km) queries(center, reach)[i] else query)
+                } catch (e: OutOfTime) {
+                    if (reach <= SURE) throw e
+                    // Around a big city a slow server cannot get through it all, so settle for what is closer.
+                    reach = SURE
+                    ask(queries(center, reach)[i])
+                }
+                answered[query] = part
                 found += part.filter { center.to(it.at) <= km }
                 so(found.distinctBy { it.id })
             } catch (e: IOException) {
@@ -187,6 +201,17 @@ class Osm(private val http: Http, private val at: Endpoints, /** Busy servers sa
         problem?.let { throw it }
         return found.distinctBy { it.id }
     }
+
+    /** Hours and addresses for places known from elsewhere. Looking near each one is quick, unlike searching a wide area or the whole map for them. */
+    suspend fun known(spots: List<Spot>): List<Spot> {
+        val parts = spots.mapNotNull { s -> s.item?.let { "nwr(around:500,${coord(s.at.latitude)},${coord(s.at.longitude)})[\"wikidata\"=\"$it\"][\"name\"];" } }
+        if (parts.isEmpty()) return emptyList()
+        val query = "[out:json][timeout:25][maxsize:67108864];(${parts.joinToString("")});out center ${parts.size * 4};"
+        return ask(query)
+    }
+
+    /** Parts that were answered are not asked for again when the whole is tried once more. */
+    private suspend fun ask(query: String): List<Spot> = answered[query] ?: search(query).also { answered[query] = it }
 
     /** The mapped place at each of these points, for telling what somebody visited. */
     suspend fun identify(points: List<Point>): List<Spot> {
@@ -206,11 +231,11 @@ class Osm(private val http: Http, private val at: Endpoints, /** Busy servers sa
                     val answer = http.form(server, "data" to query)
                     // Running out of time comes back as a success with a remark and too few results.
                     val remark = answer["remark"].text()
-                    if (remark != null && answer["elements"].list().isEmpty()) throw IOException("${server.host}: $remark")
+                    if (remark != null && answer["elements"].list().isEmpty()) throw OutOfTime("${server.host}: $remark")
                     return parse(answer)
                 } catch (e: IOException) {
                     // Being busy is worth waiting out. Being offline is not.
-                    if (problem == null || e is HttpException) problem = e
+                    if (problem == null || e is OutOfTime || e is HttpException && problem !is OutOfTime) problem = e
                 }
             }
             if ((problem as? HttpException)?.code !in setOf(429, 504)) break
@@ -220,6 +245,9 @@ class Osm(private val http: Http, private val at: Endpoints, /** Busy servers sa
     }
 
     companion object {
+        /** Even slow servers get through this many kilometers of a big city. */
+        private const val SURE = 10.0
+
         internal fun coord(v: Double) = String.format(Locale.US, "%.5f", v)
 
         /** Searches for sights, then food, then outdoors and the rest. */
@@ -232,20 +260,22 @@ class Osm(private val http: Http, private val at: Endpoints, /** Busy servers sa
             }
             // Over a wide area, keep only smaller things that someone has written about.
             val known = if (km > 6) """["wikidata"]""" else ""
+            // Naming each kind is far less work for them than a pattern.
+            fun each(key: String, vararg kinds: String, also: String = "") = kinds.map { """["$key"="$it"]$also""" }.toTypedArray()
             // Busy servers first admit searches that ask for little time and memory.
             fun ask(reach: Double, limit: Int, vararg tags: String) = "[out:json][timeout:25][maxsize:67108864][bbox:${box(reach)}];(" + tags.joinToString("") { "nwr$it[\"name\"];" } + ");out center $limit;"
             return listOf(
                 ask(
-                    km, 1500, """["tourism"~"^(museum|gallery|zoo|aquarium|theme_park|attraction|viewpoint)$"]""", """["tourism"="artwork"]["wikidata"]""",
-                    """["historic"~"^(castle|palace|fort|ruins|archaeological_site|monument|ship|city_gate|manor)$"]$known""", """["historic"="memorial"]["wikidata"]""",
-                    """["building:architecture"="art_deco"]""", """["amenity"~"^(theatre|cinema|arts_centre|marketplace|planetarium|public_bath)$"]""",
+                    km, 2500, *each("tourism", "museum", "gallery", "zoo", "aquarium", "theme_park", "attraction", "viewpoint"), """["tourism"="artwork"]["wikidata"]""",
+                    *each("historic", "castle", "palace", "fort", "ruins", "archaeological_site", "monument", "ship", "city_gate", "manor", also = known), """["historic"="memorial"]["wikidata"]""",
+                    """["building:architecture"="art_deco"]""", *each("amenity", "theatre", "cinema", "arts_centre", "marketplace", "planetarium", "public_bath"),
                 ),
                 // Food is everywhere, so it is searched close by, and only where hours are listed.
                 ask(minOf(km, 4.0), 900, """["amenity"~"^(restaurant|cafe|bar|pub|ice_cream|biergarten)$"]["opening_hours"]""", """["shop"~"^(bakery|pastry|books|antiques|music|chocolate)$"]["opening_hours"]"""),
                 ask(
-                    km, 1200, """["leisure"~"^(park|garden|nature_reserve)$"]$known""", """["leisure"~"^(water_park|bowling_alley|miniature_golf|escape_game|amusement_arcade|ice_rink|sauna)$"]""",
-                    """["natural"~"^(beach|cave_entrance|hot_spring|arch|geyser)$"]""", """["natural"="peak"]["wikidata"]""", """["waterway"="waterfall"]""", """["man_made"~"^(lighthouse|observatory)$"]""",
-                    """["amenity"~"^(place_of_worship|library)$"]["wikidata"]""", """["craft"~"^(brewery|winery|distillery)$"]""",
+                    km, 3000, *each("leisure", "park", "garden", "nature_reserve", also = known), *each("leisure", "water_park", "bowling_alley", "miniature_golf", "escape_game", "amusement_arcade", "ice_rink", "sauna"),
+                    *each("natural", "beach", "cave_entrance", "hot_spring", "arch", "geyser"), """["natural"="peak"]["wikidata"]""", """["waterway"="waterfall"]""", *each("man_made", "lighthouse", "observatory"),
+                    *each("amenity", "place_of_worship", "library", also = """["wikidata"]"""), *each("craft", "brewery", "winery", "distillery"),
                 ),
             )
         }

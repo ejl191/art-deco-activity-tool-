@@ -14,17 +14,30 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ejl191.outings.Actions
 import com.ejl191.outings.core.Area
+import com.ejl191.outings.core.EVERYTHING
 import com.ejl191.outings.core.Measures
 import com.ejl191.outings.core.Trip
 import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlin.math.roundToInt
 
 /** How far around to look, in kilometers. */
-val REACHES = listOf(2.0, 5.0, 10.0, 25.0, 50.0)
+val REACHES = listOf(2.0, 5.0, 10.0, 25.0, 50.0, 81.0, 121.0, 161.0)
+private val MILES = listOf(1, 3, 6, 15, 30, 50, 75, 100)
 
-internal fun reachLabel(km: Double, m: Measures) = if (!m.miles) "${km.toInt()} km" else when (km) { 2.0 -> "1 mi"; 5.0 -> "3 mi"; 10.0 -> "6 mi"; 25.0 -> "15 mi"; else -> "30 mi" }
+/** Round numbers in both units. The few in between come from trips saved with other choices. */
+internal fun reachLabel(km: Double, m: Measures): String {
+    val i = REACHES.indexOf(km)
+    return if (m.miles) "${if (i >= 0) MILES[i] else (km / 1.609344).roundToInt()} mi" else "${if (km > 50) km.toInt() / 10 * 10 else km.toInt()} km"
+}
+
+/** Says what changes once a search is too wide to list everything. */
+@Composable
+private fun WideNote(km: Double, m: Measures) {
+    if (km > EVERYTHING) Help("Beyond ${reachLabel(EVERYTHING, m)}, only better-known places are shown. Places to eat are mostly near the center.", Modifier.padding(top = 6.dp))
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,6 +57,7 @@ fun WhereScreen(s: Screen, actions: Actions) = Column(Modifier.fillMaxSize().ver
         if (now?.here == true) {
             Help("How far to look", Modifier.padding(top = 10.dp))
             Chips(REACHES, now.reach, { reachLabel(it, s.settings.measures) }) { actions.go(now.copy(reach = it)) }
+            WideNote(now.reach, s.settings.measures)
         }
         MainButton("Look near me", modifier = Modifier.padding(top = 10.dp)) { actions.here(); actions.back() }
     }
@@ -72,6 +86,7 @@ fun WhereScreen(s: Screen, actions: Actions) = Column(Modifier.fillMaxSize().ver
         }
         Help("How far to look", Modifier.padding(top = 10.dp))
         Chips(REACHES, reach, { reachLabel(it, s.settings.measures) }) { reach = it }
+        WideNote(reach, s.settings.measures)
         MainButton("Find things to do", enabled = area != null, modifier = Modifier.padding(top = 10.dp)) { actions.go(area!!, LocalDate.parse(from), LocalDate.parse(to), reach); actions.find("") }
     }
     if (s.trips.isNotEmpty()) Panel("Your Trips") {

@@ -134,6 +134,25 @@ class PlannerTest {
         assertEquals(emptyList<LeftOut>(), plan.left)
     }
 
+    @Test fun `nobody is sent back a hundred miles for a meal`() {
+        val far = spot("Dunes", Kind.PARK, 0.0, 140.0)
+        val eats = (1..3).map { card(spot("Diner $it", Kind.RESTAURANT, 0.1 * it, 0.0, dinner)) }
+        val away = Planner(PlanChoices(travel = Travel.DRIVE, fill = false), listOf(monday)).plan(listOf(far), eats).days[0].stops
+        assertEquals("Dunes", away.single { it.meal == null }.spot!!.name)
+        val i = away.indexOfFirst { it.spot?.name == "Dunes" }
+        assertTrue("dinner is wherever suits out there", away.drop(i + 1).filter { it.meal != null }.all { it.spot == null })
+        // Close by, meals still get somewhere to eat.
+        val near = Planner(PlanChoices(travel = Travel.DRIVE, fill = false), listOf(monday)).plan(listOf(spot("Museum", Kind.MUSEUM, 0.5, 0.0)), eats).days[0].stops
+        assertTrue(near.filter { it.meal != null }.all { it.spot != null })
+    }
+
+    @Test fun `somewhere too far to walk to says so`() {
+        val far = spot("Dunes", Kind.PARK, 0.0, 80.0)
+        fun plan(how: Travel) = Planner(PlanChoices(travel = how, fill = false), listOf(monday), base = center).plan(listOf(far), emptyList())
+        assertEquals("Too far to reach without driving", plan(Travel.WALK).left.single().reason)
+        assertEquals(emptyList<LeftOut>(), plan(Travel.DRIVE).left)
+    }
+
     @Test fun `a long busy trip is planned quickly`() {
         val liked = (1..40).map { spot("L$it", Kind.entries[it % 9], (it * 7 % 13) * 0.4, (it * 5 % 11) * 0.4) }
         val more = (1..200).map { card(spot("M$it", if (it % 2 == 0) Kind.RESTAURANT else Kind.PARK, (it * 7 % 17) * 0.4, (it * 5 % 19) * 0.4, dinner.takeIf { _ -> it % 2 == 0 })) }
@@ -151,6 +170,7 @@ class PlannerTest {
         assertEquals("21:00", Planner.clock(1260, true))
         assertEquals(listOf("45 min", "1 hr", "1 hr 30 min", "2 hr"), listOf(45, 60, 90, 118).map(Planner::length))
         assertEquals(8, Travel.DRIVE.minutes(0.45)) // Walks instead.
-        assertTrue(Travel.DRIVE.minutes(50.0) in 85..100)
+        assertTrue(Travel.DRIVE.minutes(50.0) in 65..85)
+        assertTrue("a hundred miles is mostly highway", Travel.DRIVE.minutes(161.0) in 150..180)
     }
 }
