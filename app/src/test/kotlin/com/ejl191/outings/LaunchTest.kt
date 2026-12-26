@@ -143,6 +143,20 @@ class LaunchTest {
             rule.waitUntil(5_000) { rule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
             tap("Undo")
             rule.waitUntil(5_000) { app.journal.answers().isEmpty() }
+
+            // After the message has gone, the list on Liked still brings a place back.
+            Thread.sleep(400)
+            await("Not now")
+            tap("Not now")
+            rule.waitUntil(5_000) { app.journal.answers().isNotEmpty() }
+            val name = app.journal.answers().single().spot.name
+            rule.waitUntil(5_000) { !shows(name) }
+            tap("Liked")
+            await("Hidden for today")
+            rule.onNodeWithContentDescription("Remove $name from Not Now").performClick()
+            rule.waitUntil(5_000) { app.journal.answers().isEmpty() }
+            tap("Discover")
+            rule.waitUntil(5_000) { shows(name) }
         }
         assertEquals("$today", app.journal.trip(app.journal.settings.value.trip!!)!!.from)
     }

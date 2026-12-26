@@ -44,8 +44,8 @@ data class Discover(
 
 data class SearchState(val query: String = "", val busy: Boolean = false, val areas: List<Area> = emptyList(), val message: String? = null)
 
-/** Liked places, split by whether they are near the trip on screen. */
-data class Likes(val here: List<Answer> = emptyList(), val elsewhere: List<Answer> = emptyList())
+/** Liked places, split by whether they are near the trip on screen, and the ones put aside with "not now" for that trip. */
+data class Likes(val here: List<Answer> = emptyList(), val elsewhere: List<Answer> = emptyList(), val later: List<Answer> = emptyList())
 
 /** What has been learned and what was ruled out. */
 data class Learned(val ruledOut: List<Answer> = emptyList(), val visits: List<Past> = emptyList(), val liked: Int = 0)

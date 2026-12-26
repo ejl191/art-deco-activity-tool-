@@ -7,7 +7,7 @@ Suggests things to see, do and visit, one card at a time, and learns what you en
 | Tab | Contents |
 | --- | --- |
 | Discover | One suggestion at a time, around you today or in a town you choose for your dates. Answer No, Not now or Yes |
-| Liked | Everything you said yes to, here and elsewhere. Mark the ones you have been to |
+| Liked | Everything you said yes to, here and elsewhere. Mark the ones you have been to. Also lists what you set aside with Not now on this trip |
 | Plan | An optional itinerary built around opening hours, distance and meals |
 | Settings | Tastes, history, extra sources, units, colors |
 
@@ -16,7 +16,7 @@ Suggests things to see, do and visit, one card at a time, and learns what you en
 | Answer | What happens |
 | --- | --- |
 | Yes | Goes on your Liked list, and similar places come up more |
-| Not now | Hidden for this trip only. It teaches the app nothing |
+| Not now | Hidden for this trip only. It teaches the app nothing. Remove a place from the Not Now list under Liked to see it again |
 | No | Never suggested again, and neither are places like it. No to one military museum hides military museums, not all museums |
 
 Every answer can be undone. Under Settings, Tastes you can read everything that has been ruled out, change a no to cover just that one place, or allow it again. Liking something just as similar also brings that kind of place back.

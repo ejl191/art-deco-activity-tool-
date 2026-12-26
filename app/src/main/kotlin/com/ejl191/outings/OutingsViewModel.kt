@@ -227,7 +227,14 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
         }
     }
 
-    override fun withdraw(answer: Answer) { save { journal.withdraw(answer.spot.id); notices.value = Notice("Removed ${answer.spot.name}") { save { journal.answer(answer) } } } }
+    override fun withdraw(answer: Answer) {
+        val aside = answer.verdict == Verdict.LATER
+        if (aside) shown = answer.spot.ids // It comes back as the next suggestion.
+        save {
+            journal.withdraw(answer.spot.id)
+            notices.value = Notice(if (aside) "${answer.spot.name} is back in Discover" else "Removed ${answer.spot.name}") { save { journal.answer(answer) } }
+        }
+    }
     override fun narrow(answer: Answer, on: Boolean) { save { journal.answer(answer.copy(narrow = on)) } }
     override fun done(answer: Answer, on: Boolean) { save { journal.answer(answer.copy(done = on)) } }
 
@@ -235,11 +242,12 @@ class OutingsViewModel(app: Application, private val handle: SavedStateHandle) :
 
     val likes: StateFlow<Likes> = combine(journal.changes, current) { _, t -> t }.mapLatest { t ->
         withContext(io) {
-            val yes = journal.answers().filter { it.verdict == Verdict.YES }
+            val answers = journal.answers()
+            val yes = answers.filter { it.verdict == Verdict.YES }
             val (near, far) = yes.partition { t != null && it.spot.at.to(t.area.at) <= t.reach * 1.5 }
             // Google's hours are not kept, so borrow them again from what was just found.
             val now = found.value.spots
-            Likes(near.map { a -> a.copy(spot = now.firstOrNull { s -> s.ids.any { it in a.spot.ids } }?.let { a.spot.copy(hours = it.hours ?: a.spot.hours, googleHours = it.googleHours, rating = it.rating, ratings = it.ratings) } ?: a.spot) }, far)
+            Likes(near.map { a -> a.copy(spot = now.firstOrNull { s -> s.ids.any { it in a.spot.ids } }?.let { a.spot.copy(hours = it.hours ?: a.spot.hours, googleHours = it.googleHours, rating = it.rating, ratings = it.ratings) } ?: a.spot) }, far, answers.filter { it.verdict == Verdict.LATER && it.trip == t?.id })
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, Likes())
 

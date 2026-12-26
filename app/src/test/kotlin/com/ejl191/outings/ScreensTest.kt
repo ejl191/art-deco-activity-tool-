@@ -164,6 +164,25 @@ class ScreensTest {
         assertEquals(Page.Place(f.institute), screen.pages.single())
     }
 
+    @Test fun `places set aside can be removed from the list`() {
+        val later = listOf(f.money, f.chop).map { Answer(it, Verdict.LATER, "chicago", 1) }
+        screen = screen.copy(likes = screen.likes.copy(later = later))
+        show()
+        tap("Liked")
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Not Now"))
+        rule.onNodeWithText("Hidden for this trip. Remove one to see it in Discover again.").assertExists()
+        rule.onNodeWithContentDescription("Remove The Berghoff from Not Now").performScrollTo()
+        shot("liked-later")
+        rule.onNodeWithContentDescription("Remove Money Museum from Not Now").performClick()
+        assertEquals("withdraw Money Museum", asked.last())
+        // The list is there even when nothing has been liked, and opens a place with all three answers.
+        screen = screen.copy(likes = Likes(later = later))
+        rule.onNodeWithText("Nothing liked yet").assertDoesNotExist()
+        shot("liked-only-later")
+        tap("Money Museum")
+        for (label in listOf("No", "Not now", "Yes")) rule.onNodeWithText(label).assertIsDisplayed()
+    }
+
     @Test fun `an itinerary`() {
         show()
         tap("Plan")
